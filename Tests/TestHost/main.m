@@ -7,6 +7,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <signal.h>
 
 // Test-only application. Its state file is an independent oracle for CLI tests.
 static NSString *const StatePath = @"/var/mobile/Library/Caches/icli-testhost/state.json";
@@ -254,6 +255,7 @@ static NSString *const StatePath = @"/var/mobile/Library/Caches/icli-testhost/st
         };
     }
     else if([url.host isEqual:@"crash"]) abort();
+    else if([url.host isEqual:@"ignore-sigterm"]) signal(SIGTERM, SIG_IGN);
     self.state[@"last_url"] = url.absoluteString;
     [self save];
 }
