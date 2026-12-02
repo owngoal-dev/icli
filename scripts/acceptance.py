@@ -626,13 +626,36 @@ def app_lifecycle(d):
     info = d.cli('app', 'info', BUNDLE)
     assert info['entitlements']['application-identifier'] == BUNDLE, info
     assert info['encrypted'] is False and info['executable'].endswith('IcliTestHost')
-    d.cli('app', 'kill', BUNDLE, '--force')
+    assert d.cli('app', 'kill', BUNDLE, expected=1)['error'] == 'force_required'
+    killed = d.cli('app', 'kill', BUNDLE, '--force')
+    assert killed['pids'] and killed['already_stopped'] is False and killed['sigkill'] is False, killed
     assert all(a['bundle_id'] != BUNDLE for a in d.cli('app', 'running')['apps'])
-    assert d.cli('app', 'kill', BUNDLE, '--force')['already_stopped']
+    stopped = d.cli('app', 'kill', BUNDLE, '--force')
+    assert stopped['already_stopped'] and stopped['sigkill'] is False, stopped
     d.cli('app', 'launch', BUNDLE)
     d.cli('app', 'launch', 'icli.nonexistent.app', expected=1)
     d.cli('url', 'open', 'icli-test://reset')
     assert d.state()['last_url'] == 'icli-test://reset'
+
+
+@case('app_kill_sigkill', 'apps', ['app kill'])
+def app_kill_sigkill(d):
+    d.fixture()
+    d.cli('url', 'open', 'icli-test://ignore-sigterm')
+    deadline = time.monotonic() + 5
+    while True:
+        state = d.state()
+        if state.get('last_url') == 'icli-test://ignore-sigterm':
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError('TestHost did not handle icli-test://ignore-sigterm: ' + str(state))
+        time.sleep(0.3)
+    started = time.monotonic()
+    killed = d.cli('app', 'kill', BUNDLE, '--force')
+    elapsed = time.monotonic() - started
+    assert killed['sigkill'] is True and elapsed >= 5, (killed, elapsed)
+    assert all(a['bundle_id'] != BUNDLE for a in d.cli('app', 'running')['apps'])
+    d.fixture()
 
 
 @case('brightness_and_volume', 'controls', ['device brightness get', 'device brightness set', 'device volume get', 'device volume set'])
