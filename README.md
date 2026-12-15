@@ -8,4 +8,4 @@ for s in scripts/test-*.sh; do "./$s"; done
 ./scripts/check-packages.sh
 ```
 
-See [Package.swift](Package.swift), [docs/entitlements.md](docs/entitlements.md), [docs/releases/1.0.0.md](docs/releases/1.0.0.md), [LICENSE](LICENSE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+See [Package.swift](Package.swift), [docs/entitlements.md](docs/entitlements.md), [docs/releases/1.1.0.md](docs/releases/1.1.0.md), [LICENSE](LICENSE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
