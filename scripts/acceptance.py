@@ -809,9 +809,12 @@ def home_power(d):
 
     d.cli('button', 'home')
     # The app-to-home animation takes longer than 0.4 s on some devices.
-    deadline = time.monotonic() + 3
-    while (frontmost := d.cli('app', 'frontmost')['bundle_id']) != 'com.apple.springboard':
-        assert time.monotonic() < deadline, 'button home left ' + frontmost + ' in front'
+    deadline = time.monotonic() + 5
+    while True:
+        frontmost = d.cli('app', 'frontmost')
+        if frontmost.get('bundle_id') == 'com.apple.springboard' and frontmost.get('verified') is True and frontmost.get('source') == 'runningboard':
+            break
+        assert time.monotonic() < deadline, 'button home left ' + str(frontmost) + ' in front'
         time.sleep(0.3)
     passcode = d.passcode_enabled()
     if passcode and not d.unlock_wait():
@@ -882,6 +885,12 @@ def screenshot(d):
     assert data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9')
     assert shot['width'] == info['width'] and shot['height'] == info['height'] and shot['coordinate_scale'] == 1
     assert shot['bytes'] == len(data)
+    native = d.cli('screen', 'shot', '--native-resolution', '--base64')
+    native_data = base64.b64decode(native['data'])
+    assert native_data.startswith(b'\xff\xd8') and native_data.endswith(b'\xff\xd9')
+    assert native['width'] >= info['width'] and native['height'] >= info['height']
+    assert abs(native['coordinate_scale'] - native['width'] / info['width']) < 0.01
+    assert native['bytes'] == len(native_data)
     (ROOT / '.build/testhost.jpg').write_bytes(data)
 
 

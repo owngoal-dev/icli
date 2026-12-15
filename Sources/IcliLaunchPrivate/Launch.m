@@ -17,6 +17,7 @@
 static NSString *const kSystemShell = @"com.apple.PineBoard";
 #else
 static NSString *const kSystemShell = @"com.apple.springboard";
+static const char *const kSystemShellPath = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
 #endif
 
 static mach_port_t (*pSBSSpringBoardServerPort)(void);
@@ -196,7 +197,8 @@ static BOOL hiddenApplication(const char *path) {
 //
 // Without an answer, `why` says what was missing, so a host whose process
 // context differs from the CLI's can tell which step failed.
-static NSString *runningBoardFocalApplication(NSMutableDictionary *why) {
+static NSString *runningBoardFocalApplication(NSMutableDictionary *why, bool *shellRunning) {
+    if (shellRunning) *shellRunning = false;
     icli_running_board_init();
     if (![identifierClass respondsToSelector:identifierSelector] || ![handleClass respondsToSelector:handleSelector]) {
         why[@"reason"] = @"runningboard_unavailable";
@@ -228,6 +230,12 @@ static NSString *runningBoardFocalApplication(NSMutableDictionary *why) {
         // An app whose bundle was replaced while it ran has no path any more;
         // its RunningBoard identity decides below.
         bool pathless = proc_pidpath(pid, path, sizeof(path)) <= 0;
+#if !TARGET_OS_TV
+        if (shellRunning && !pathless && processes[i].kp_proc.p_stat != SZOMB &&
+            strcmp(path, kSystemShellPath) == 0) {
+            *shellRunning = true;
+        }
+#endif
         // Only app bundles can be the frontmost application.
         char *app = pathless ? NULL : strstr(path, ".app/");
         if (!pathless && (!app || strchr(app + 5, '/') || strstr(path, "WidgetRenderer"))) continue;
@@ -318,12 +326,19 @@ static NSString *runningBoardFocalApplication(NSMutableDictionary *why) {
 char *icli_frontmost_app_json(void) {
     icli_launch_init();
     NSMutableDictionary *why = [NSMutableDictionary dictionary];
-    NSString *bid = runningBoardFocalApplication(why);
+    bool shellRunning = false;
+    NSString *bid = runningBoardFocalApplication(why, &shellRunning);
     if (bid.length) return launchJSON(@{@"bundle_id": bid, @"verified": @YES, @"source": @"runningboard"});
-    // RunningBoard read every app's state and none is focal: the Home Screen
-    // or the Lock Screen, both drawn by the system shell.
-    if ([why[@"reason"] isEqualToString:@"no_focal_app"])
+#if !TARGET_OS_TV
+    // RunningBoard read every candidate app's handle and none is focal: the
+    // Home Screen or Lock Screen, both drawn by SpringBoard. Stay unverified
+    // if SpringBoard is absent (boot/respring) or any handle lookup failed
+    // (partial visibility). On tvOS, HeadBoard is matched via hiddenFocalIDs.
+    if (shellRunning && !why[@"handle_error"] && [why[@"reason"] isEqualToString:@"no_focal_app"])
         return launchJSON(@{@"bundle_id": kSystemShell, @"verified": @YES, @"source": @"runningboard"});
+#else
+    (void)shellRunning;
+#endif
     if (pSBSCopyFrontmostApplicationDisplayIdentifier)
         bid = pSBSCopyFrontmostApplicationDisplayIdentifier();
     return launchJSON(@{

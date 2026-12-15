@@ -727,34 +727,61 @@ static UIImage *orientedScreenImage(void) {
     return baked ?: raw;
 }
 
+static UIImage *rasterizeImage(UIImage *image, CGSize pixelSize) {
+    if (!image || !isfinite(pixelSize.width) || !isfinite(pixelSize.height)
+        || pixelSize.width < 1 || pixelSize.height < 1) {
+        return nil;
+    }
+    UIGraphicsBeginImageContextWithOptions(pixelSize, YES, 1);
+    [image drawInRect:CGRectMake(0, 0, pixelSize.width, pixelSize.height)];
+    UIImage *baked = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return baked;
+}
+
 bool icli_screenshot_jpeg(const char *path, float quality, int max_bytes, bool native_resolution) {
     if (!path || icli_interface_geometry_current(NULL)) {
         return false;
     }
-    UIImage *image = orientedScreenImage();
-    if (!image) {
-        return false;
-    }
-    if (!native_resolution) {
-        IcliScreenMetrics metrics = captureMetrics(captureGeometry());
-        UIGraphicsBeginImageContextWithOptions(CGSizeMake(metrics.width, metrics.height), YES, 1);
-        [image drawInRect:CGRectMake(0, 0, metrics.width, metrics.height)];
-        image = UIGraphicsGetImageFromCurrentImageContext();
-        UIGraphicsEndImageContext();
-        if (!image) return false;
-    }
-    float q = quality > 0 ? quality : 0.7f;
-    NSData *data = UIImageJPEGRepresentation(image, q);
-    if (max_bytes > 0) {
-        while (data.length > (NSUInteger)max_bytes && q > 0.15f) {
-            q -= 0.1f;
+    @autoreleasepool {
+        UIImage *image = orientedScreenImage();
+        if (!image) {
+            return false;
+        }
+        if (!native_resolution) {
+            IcliScreenMetrics metrics = captureMetrics(captureGeometry());
+            image = rasterizeImage(image, CGSizeMake(metrics.width, metrics.height));
+            if (!image) {
+                return false;
+            }
+        }
+        float q = quality > 0 ? quality : 0.7f;
+        NSData *data = UIImageJPEGRepresentation(image, q);
+        if (native_resolution && data.length == 0) {
+            // _UICreateScreenUIImage() can return a display-backed image (for
+            // example NoneSkipLast on iOS 17) that UIImageJPEGRepresentation
+            // returns nil for; redraw into an opaque bitmap at pixel size and
+            // retry without adding a copy where direct encoding succeeds.
+            CGFloat scale = image.scale > 0 ? image.scale : 1;
+            CGSize pixelSize = CGSizeMake(round(image.size.width * scale), round(image.size.height * scale));
+            image = rasterizeImage(image, pixelSize);
+            if (!image) {
+                return false;
+            }
             data = UIImageJPEGRepresentation(image, q);
         }
+        if (max_bytes > 0) {
+            while (data.length > (NSUInteger)max_bytes && q > 0.15f) {
+                q -= 0.1f;
+                data = UIImageJPEGRepresentation(image, q);
+            }
+        }
+        if (data.length == 0) {
+            return false;
+        }
+        NSString *dest = [NSString stringWithUTF8String:path];
+        return dest != nil && [data writeToFile:dest atomically:YES];
     }
-    if (data.length == 0) {
-        return false;
-    }
-    return [data writeToFile:[NSString stringWithUTF8String:path] atomically:YES];
 }
 
 static bool dispatchHID(IOHIDEventRef event) {

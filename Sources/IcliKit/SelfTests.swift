@@ -143,6 +143,11 @@ public func runSelfTests(expectedLayout: String? = nil, registrationFixture: Str
                 (capture["width"] as? Int ?? 0) > 0 && (capture["height"] as? Int ?? 0) > 0,
                 "Screenshot dimensions are invalid.",
             )
+            let native = try takeScreenshot(path: directory + "/screen-native.jpg", nativeResolution: true)
+            try requireSelfTest(
+                (native["width"] as? Int ?? 0) > 0 && (native["height"] as? Int ?? 0) > 0,
+                "Native-resolution screenshot dimensions are invalid.",
+            )
             capture.removeValue(forKey: "path")
             return capture
         }
