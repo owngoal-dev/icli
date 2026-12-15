@@ -34,9 +34,14 @@ copies = [(build / s, release / d) for s, d in (
     ('testhost.jpg', 'testhost.jpg'), ('icli-testhost_1.0_iphoneos-arm64.deb', 'test-fixtures/icli-testhost_1.0_iphoneos-arm64.deb'),
     ('install-fixtures/icli-install-fixture.ipa', 'test-fixtures/icli-install-fixture.ipa'),
     ('install-fixtures/icli-install-fixture.deb', 'test-fixtures/icli-install-fixture.deb'),
-)] + [(root / p, release / p) for p in ('README.md', 'LICENSE', 'docs/swift-package.md', 'docs/entitlements.md', 'Resources/icli.entitlements', 'THIRD_PARTY_NOTICES.md')]
+)] + [(root / p, release / p) for p in ('LICENSE', 'Resources/icli.entitlements', 'THIRD_PARTY_NOTICES.md')]
+copies += [(root / p, release / p) for p in ('README.md', 'docs/swift-package.md', 'docs/entitlements.md') if (root / p).exists()]
 for src, dst in copies: dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src, dst)
-for rel in ('Resources/Licenses', 'docs/install', 'docs/platforms', 'docs/usage', 'docs/development'): shutil.copytree(root / rel, release / rel, dirs_exist_ok=True)
+shutil.copytree(root / 'Resources/Licenses', release / 'Resources/Licenses', dirs_exist_ok=True)
+for folder in ['install', 'platforms', 'usage', 'development']:
+    src = root / 'docs' / folder
+    if src.exists():
+        shutil.copytree(src, release / 'docs' / folder, dirs_exist_ok=True)
 for pkg in packages['packages']:
     folder = {'rootless': release, 'roothide': release / 'experimental-roothide', 'tvos': release / 'tvos'}[pkg['layout']]
     folder.mkdir(exist_ok=True); shutil.copy2(build / pkg['file'], folder / pkg['file'])
@@ -106,7 +111,9 @@ python3 scripts/assemble-release.py
 
 先在设备上安装 `test-fixtures` 中的 TestHost DEB，并把 IPA/DEB 夹具上传到设备 `/tmp`。SSH 密码由 `ICLI_SSH_PASSWORD` 或 SSH key 提供，不写入报告。
 """
-for out in (root / 'docs/rootless-acceptance.md', release / 'ACCEPTANCE.md', release / 'docs/rootless-acceptance.md'): out.write_text(report)
+for out in (root / 'docs/rootless-acceptance.md', release / 'ACCEPTANCE.md', release / 'docs/rootless-acceptance.md'):
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(report)
 (release / 'SHA256SUMS').write_text(''.join(f'{sha(p)}  {p.relative_to(release)}\n' for p in sorted(release.rglob('*')) if p.is_file() and p.name != 'SHA256SUMS'))
 print(release)
 for c in failed: print('FAIL', c['name'], c.get('error', ''))
