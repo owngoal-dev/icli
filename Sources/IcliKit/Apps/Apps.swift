@@ -5,58 +5,39 @@ import IcliPrivate
 import IcliSystem
 
 public func searchApps(_ query: String) throws -> [String: Any] {
-    let all = try listApps()["apps"] as? [[String: Any]] ?? []
     let q = query.lowercased()
-    let hits = all.filter { app in
-        (app["bundle_id"] as? String)?.lowercased().contains(q) == true
-            || (app["name"] as? String)?.lowercased().contains(q) == true
-    }
-    return ["query": query, "apps": hits]
+    return ["query": query, "apps": try appDicts(listApps()).filter { app in
+        ["bundle_id", "name"].contains { (app[$0] as? String)?.lowercased().contains(q) == true }
+    }]
 }
 
 public func runningApps() throws -> [String: Any] {
-    let apps = try listApps()["apps"] as? [[String: Any]] ?? []
-    if let result = try? decodeBridgeJSON(takeCString(icli_runningboard_apps_json()), "RunningBoard applications"),
-       let rows = result["apps"] as? [[String: Any]]
-    {
-        let byID = Dictionary(apps.compactMap { app -> (String, [String: Any])? in
-            guard let id = app["bundle_id"] as? String else { return nil }
-            return (id, app)
-        }, uniquingKeysWith: { first, _ in first })
-        let running = rows.map { row -> [String: Any] in
-            let id = row["bundle_id"] as? String ?? ""
-            return byID[id, default: [:]].merging(row) { _, live in live }
-        }
+    let apps = try appDicts(listApps())
+    if let rows = runningBoardApps() {
+        let byID = indexAppDicts(apps, "bundle_id", keepFirst: true)
+        let running = rows.map { row in byID[row["bundle_id"] as? String ?? "", default: [:]].merging(row) { $1 } }
         return ["apps": running, "count": running.count, "source": "runningboard"]
     }
-    let processes = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
+    let processes = try processDicts()
     let running = apps.compactMap { app -> [String: Any]? in
-        guard let process = processes.first(where: { processMatchesApp($0, app) }) else { return nil }
-        var result = app
-        result["pid"] = process["pid"]
-        result["executable"] = process["executable"]
-        return result
+        guard let proc = processes.first(where: { processMatchesApp($0, app) }) else { return nil }
+        var result = app; result["pid"] = proc["pid"]; result["executable"] = proc["executable"]; return result
     }
     return ["apps": running, "count": running.count, "source": "processes"]
 }
 
-private func processMatchesApp(_ process: [String: Any], _ app: [String: Any]) -> Bool {
-    guard let bundle = app["bundle_path"] as? String,
-          let executable = Bundle(path: bundle)?.executablePath,
-          let processPath = process["executable"] as? String, !processPath.isEmpty else { return false }
-    return URL(fileURLWithPath: executable).resolvingSymlinksInPath().path
-        == URL(fileURLWithPath: processPath).resolvingSymlinksInPath().path
+private func runningBoardApps() -> [[String: Any]]? {
+    (try? bridgeJSON(icli_runningboard_apps_json(), "RunningBoard applications"))?["apps"] as? [[String: Any]]
 }
-
-/// The processes of an app: those running its bundle's executable, and those
-/// RunningBoard attributes to its bundle ID. The second finds an app that
-/// kept running after its bundle was replaced, whose executable path is gone.
+private func processMatchesApp(_ process: [String: Any], _ app: [String: Any]) -> Bool {
+    guard let bundle = app["bundle_path"] as? String, let executable = Bundle(path: bundle)?.executablePath,
+          let processPath = nonEmptyString(process["executable"]) else { return false }
+    return URL(fileURLWithPath: executable).resolvingSymlinksInPath().path == URL(fileURLWithPath: processPath).resolvingSymlinksInPath().path
+}
+// Include RunningBoard-attributed PIDs so an app still running after bundle replacement is found.
 private func appPIDs(_ app: [String: Any], in processes: [[String: Any]]) -> [Int] {
-    var pids = processes.filter { processMatchesApp($0, app) }.compactMap { $0["pid"] as? Int }
-    if let bundleID = app["bundle_id"] as? String,
-       let result = try? decodeBridgeJSON(takeCString(icli_runningboard_apps_json()), "RunningBoard applications"),
-       let rows = result["apps"] as? [[String: Any]]
-    {
+    var pids = processes.compactMap { processMatchesApp($0, app) ? $0["pid"] as? Int : nil }
+    if let bundleID = app["bundle_id"] as? String, let rows = runningBoardApps() {
         let live = Set(processes.compactMap { $0["pid"] as? Int })
         for row in rows where row["bundle_id"] as? String == bundleID {
             if let pid = row["pid"] as? Int, live.contains(pid), !pids.contains(pid) { pids.append(pid) }
@@ -67,219 +48,118 @@ private func appPIDs(_ app: [String: Any], in processes: [[String: Any]]) -> [In
 
 func frontmostPID() throws -> Int32 {
     let frontmost = frontmostApp()
-    guard frontmost["verified"] as? Bool == true,
-          let bundleID = frontmost["bundle_id"] as? String
-    else {
-        throw IcliError.failed("frontmost application could not be verified")
-    }
-    let processes = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
+    guard frontmost["verified"] as? Bool == true, let bundleID = frontmost["bundle_id"] as? String
+    else { throw IcliError.failed("frontmost application could not be verified") }
+    let processes = try processDicts()
     if bundleID == SystemShell.bundleID,
-       let process = processes.first(where: { $0["name"] as? String == SystemShell.processName }),
-       let pid = process["pid"] as? Int
-    {
-        return Int32(pid)
-    }
-    let app = try appInfo(bundleID)
-    guard let pid = appPIDs(app, in: processes).first else {
-        throw IcliError.failed("frontmost app process not found: \(bundleID)")
-    }
+       let pid = processes.first(where: { $0["name"] as? String == SystemShell.processName })?["pid"] as? Int { return Int32(pid) }
+    guard let pid = try appPIDs(appInfo(bundleID), in: processes).first else { throw IcliError.failed("frontmost app process not found: \(bundleID)") }
     return Int32(pid)
 }
 
 public func appInfo(_ bundleID: String) throws -> [String: Any] {
-    let apps = try listApps()["apps"] as? [[String: Any]] ?? []
-    guard let app = apps.first(where: { ($0["bundle_id"] as? String) == bundleID }) else {
-        throw IcliError.failed("app not found: \(bundleID)")
-    }
-    var info = app
-    if let bundle = app["bundle_path"] as? String {
-        let executable = Bundle(path: bundle)?.executablePath ?? ""
+    guard var info = try appDicts(listApps()).first(where: { $0["bundle_id"] as? String == bundleID })
+    else { throw IcliError.failed("app not found: \(bundleID)") }
+    if let bundle = info["bundle_path"] as? String {
+        let executable = Bundle(path: bundle)?.executablePath ?? "", metadata = bundleInfoPlist(bundle)
         info["executable"] = executable
-        let metadata = NSDictionary(contentsOfFile: bundle + "/Info.plist")
         info["minimum_os"] = metadata?["MinimumOSVersion"] as? String ?? ""
         info["sdk"] = metadata?["DTSDKName"] as? String ?? ""
         do {
             let signing = try machOInfo(at: executable)
-            info["entitlements"] = signing["entitlements"]
-            info["encrypted"] = signing["encrypted"]
+            info["entitlements"] = signing["entitlements"]; info["encrypted"] = signing["encrypted"]
         } catch { info["signing_error"] = String(describing: error) }
     }
     return info
 }
 
 public func killApp(_ bundleID: String, force: Bool) throws -> [String: Any] {
-    if !force {
-        throw IcliError.forceRequired("kill \(bundleID)")
-    }
-    let app = try appInfo(bundleID)
-    let processes = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
-    let pids = appPIDs(app, in: processes)
-    if pids.isEmpty {
-        return ["killed": bundleID, "pids": pids, "already_stopped": true, "sigkill": false]
-    }
+    try requireForce(force, "kill \(bundleID)")
+    let app = try appInfo(bundleID), pids = try appPIDs(app, in: processDicts())
+    if pids.isEmpty { return ["killed": bundleID, "pids": pids, "already_stopped": true, "sigkill": false] }
     try signalApp(pids, SIGTERM)
     var remaining = try runningAppPIDs(app, within: 5)
-    // An app that ignores SIGTERM would otherwise never stop.
     let escalated = !remaining.isEmpty
-    if escalated {
-        try signalApp(remaining, SIGKILL)
-        remaining = try runningAppPIDs(app, within: 2)
-    }
-    guard remaining.isEmpty else { throw IcliError.failed("app is still running: \(bundleID)") }
+    if escalated { try signalApp(remaining, SIGKILL); remaining = try runningAppPIDs(app, within: 2) } // escalate past SIGTERM
+    try ensure(remaining.isEmpty, "app is still running: \(bundleID)")
     return ["killed": bundleID, "pids": pids, "already_stopped": false, "sigkill": escalated]
 }
-
 private func signalApp(_ pids: [Int], _ signal: Int32) throws {
-    for pid in pids {
-        if Darwin.kill(Int32(pid), signal) != 0, errno != ESRCH {
-            throw IcliError.failed("could not stop app: \(String(cString: strerror(errno)))")
-        }
-    }
+    for pid in pids where Darwin.kill(Int32(pid), signal) != 0 && errno != ESRCH { throw IcliError.failed("could not stop app: \(errnoMessage())") }
 }
-
-/// Polls until none of the app's processes remain or `seconds` pass; returns the ones still running.
 private func runningAppPIDs(_ app: [String: Any], within seconds: TimeInterval) throws -> [Int] {
-    let deadline = ProcessInfo.processInfo.systemUptime + seconds
-    while true {
-        let processes = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
-        let remaining = appPIDs(app, in: processes)
-        if remaining.isEmpty || ProcessInfo.processInfo.systemUptime >= deadline { return remaining }
-        Thread.sleep(forTimeInterval: 0.1)
-    }
+    var remaining: [Int] = []
+    _ = try poll(timeout: seconds) { () -> Bool? in remaining = try appPIDs(app, in: processDicts()); return remaining.isEmpty ? true : nil }
+    return remaining
 }
 
-/// Installs a .deb, registers a .app, or installs an .ipa into the
-/// bootstrap's /Applications or, with `container`, into its own app container.
 public func installPackage(
-    _ path: String,
-    container: Bool = false,
-    registration: AppRegistrationType = .user,
-) throws -> [String: Any] {
-    guard FileManager.default.fileExists(atPath: path) else { throw IcliError.failed("package not found: \(path)") }
+    _ path: String, container: Bool = false, registration: AppRegistrationType = .user) throws -> [String: Any] {
+    try ensure(FileManager.default.fileExists(atPath: path), "package not found: \(path)")
+    let lower = path.lowercased()
     if container {
-        guard path.lowercased().hasSuffix(".ipa") else {
-            throw IcliError.failed("--container installs only .ipa files")
-        }
+        try ensure(lower.hasSuffix(".ipa"), "--container installs only .ipa files")
         return try installIPAInContainer(path, registration: registration)
     }
-    if path.lowercased().hasSuffix(".deb") {
-        return try installDebFile(path)
-    }
-    if path.hasSuffix(".app") || path.hasSuffix(".app/") {
-        return try registerApp(path)
-    }
-    if path.lowercased().hasSuffix(".ipa") {
-        return try installIPA(path)
-    }
-
+    if lower.hasSuffix(".deb") { return try installDebFile(path) }
+    if path.hasSuffix(".app") || path.hasSuffix(".app/") { return try registerApp(path) }
+    if lower.hasSuffix(".ipa") { return try installIPA(path) }
     throw IcliError.failed("unsupported package: \(path)")
 }
 
 public func uninstallApp(_ bundleID: String, force: Bool) throws -> [String: Any] {
-    if !force {
-        throw IcliError.forceRequired("uninstall \(bundleID)")
-    }
-    if let result = try uninstallManagedApp(bundleID) {
-        return result
-    }
-    if let result = try uninstallContainerApp(bundleID) {
-        return result
-    }
-    guard icli_uninstall_app(bundleID) else {
-        throw IcliError.failed("uninstall failed: \(bundleID)")
-    }
+    try requireForce(force, "uninstall \(bundleID)")
+    if let result = try uninstallManagedApp(bundleID) ?? uninstallContainerApp(bundleID) { return result }
+    try ensure(icli_uninstall_app(bundleID), "uninstall failed: \(bundleID)")
     return ["uninstalled": bundleID]
 }
 
-/// LaunchServices' record for a bundle path, or registered=false.
-public func appRegistration(_ path: String) throws -> [String: Any] {
-    try decodeBridgeJSON(takeCString(icli_app_registration_json(path)), "application response")
-}
+public func appRegistration(_ path: String) throws -> [String: Any] { try bridgeJSON(icli_app_registration_json(path), "application response") }
 
 public func unregisterApp(_ path: String, force: Bool) throws -> [String: Any] {
-    if !force {
-        throw IcliError.forceRequired("unregister \(path)")
-    }
+    try requireForce(force, "unregister \(path)")
     let before = try appRegistration(path)
-    guard before["registered"] as? Bool == true else {
-        return ["unregistered": false, "path": path, "message": "app is not registered"]
-    }
-    guard icli_unregister_app(path) else { throw IcliError.failed("unregister failed: \(path)") }
-    guard try appRegistration(path)["registered"] as? Bool == false else {
-        throw IcliError.failed("LaunchServices still lists the app after unregistration: \(path)")
-    }
+    guard before["registered"] as? Bool == true else { return ["unregistered": false, "path": path, "message": "app is not registered"] }
+    try ensure(icli_unregister_app(path), "unregister failed: \(path)")
+    try ensure(appRegistration(path)["registered"] as? Bool == false, "LaunchServices still lists the app after unregistration: \(path)")
     return ["unregistered": true, "path": path, "bundle_id": before["bundle_id"] ?? ""]
 }
 
 public func unregisterAppsInDirectory(_ directory: String, force: Bool) throws -> [String: Any] {
-    if !force {
-        throw IcliError.forceRequired("unregister every app in \(directory)")
-    }
-    let result = try decodeBridgeJSON(
-        takeCString(icli_apps_unregister_directory_json(directory)),
-        "application response",
-    )
-    let failed = result["failed"] as? [String] ?? []
-    let unverified = result["unverified"] as? [String] ?? []
+    try requireForce(force, "unregister every app in \(directory)")
+    let result = try bridgeJSON(icli_apps_unregister_directory_json(directory), "application response")
+    let failed = result["failed"] as? [String] ?? [], unverified = result["unverified"] as? [String] ?? []
     guard failed.isEmpty, unverified.isEmpty else {
-        throw IcliError.commandFailed(result.merging([
-            "error": "unregister_incomplete",
-            "message": "\(failed.count) failed, \(unverified.count) unverified",
-        ]) { $1 })
+        throw IcliError.commandFailed(result.merging(["error": "unregister_incomplete", "message": "\(failed.count) failed, \(unverified.count) unverified"]) { $1 })
     }
     return result
 }
 
 public func appHandlers(_ urlOrScheme: String) throws -> [String: Any] {
     guard let raw = takeCString(icli_app_handlers_json(urlOrScheme)),
-          let data = raw.data(using: .utf8),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else {
-        throw IcliError.failed("handlers lookup failed")
-    }
-    if let error = obj["error"] as? String {
-        throw IcliError.failed(error)
-    }
+          let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { throw IcliError.failed("handlers lookup failed") }
+    if let error = obj["error"] as? String { throw IcliError.failed(error) }
     return obj
 }
 
 public func openAppURL(_ url: String, bundleID: String?) throws -> [String: Any] {
-    guard icli_open_url_in_app(url, bundleID) else {
-        throw IcliError.failed("open failed: \(url)")
-    }
-    var payload: [String: Any] = ["url": url]
-    if let bundleID {
-        payload["bundle_id"] = bundleID
-    }
-    return payload
+    try ensure(icli_open_url_in_app(url, bundleID), "open failed: \(url)")
+    var payload: [String: Any] = ["url": url]; if let bundleID { payload["bundle_id"] = bundleID }; return payload
 }
 
 public func appURLSchemes() throws -> [String: Any] {
-    let apps = try listApps()["apps"] as? [[String: Any]] ?? []
     var schemes: [String: [String]] = [:]
-    for app in apps {
-        guard let bid = app["bundle_id"] as? String, let bundle = app["bundle_path"] as? String else { continue }
-        let plist = bundle + "/Info.plist"
-        guard let info = NSDictionary(contentsOfFile: plist) else { continue }
-        let types = info["CFBundleURLTypes"] as? [[String: Any]] ?? []
-        let names = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
-        if !names.isEmpty {
-            schemes[bid] = names
-        }
+    for app in try appDicts(listApps()) {
+        guard let bid = app["bundle_id"] as? String, let bundle = app["bundle_path"] as? String, let info = bundleInfoPlist(bundle) else { continue }
+        let names = appDicts(info, "CFBundleURLTypes").flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        if !names.isEmpty { schemes[bid] = names }
     }
     return ["schemes": schemes]
 }
 
 public func appBinaryInfo(_ bundleID: String) throws -> [String: Any] {
-    let info = try appInfo(bundleID)
-    let executable = info["executable"] as? String ?? ""
-    var result = try machOInfo(at: executable)
-    result["bundle_id"] = bundleID
-    result["executable"] = executable
-    return result
+    let executable = try appInfo(bundleID)["executable"] as? String ?? ""
+    var result = try machOInfo(at: executable); result["bundle_id"] = bundleID; result["executable"] = executable; return result
 }
 
-public func appDataDir(_ bundleID: String) throws -> [String: Any] {
-    let info = try appInfo(bundleID)
-    return ["bundle_id": bundleID, "data_path": info["data_path"] ?? ""]
-}
+public func appDataDir(_ bundleID: String) throws -> [String: Any] { ["bundle_id": bundleID, "data_path": try appInfo(bundleID)["data_path"] ?? ""] }

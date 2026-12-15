@@ -1,95 +1,54 @@
-import Darwin
 import Foundation
 import IcliPrivate
 import IcliSystem
 import Security
 
+private var fm: FileManager { .default }
+private var aptSourcesDir: String { JailbreakRoot.current.jbrootPath("/etc/apt/sources.list.d") }
+
 public func listRepos() throws -> [String: Any] {
-    let dir = JailbreakRoot.current.jbrootPath("/etc/apt/sources.list.d")
-    let files = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
-    var entries: [String] = []
-    for file in files {
-        let path = (dir as NSString).appendingPathComponent(file)
-        if let text = try? String(contentsOfFile: path, encoding: .utf8) {
-            entries.append(text)
-        }
-    }
-    return ["repos": entries]
+    let dir = aptSourcesDir
+    return ["repos": ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).compactMap { try? String(contentsOfFile: dir + "/" + $0, encoding: .utf8) }]
 }
 
 public func addRepo(_ url: String) throws -> [String: Any] {
     guard let parsed = URL(string: url), ["https", "http"].contains(parsed.scheme), parsed.host != nil,
           !url.contains(where: \.isWhitespace), parsed.user == nil, parsed.password == nil
-    else {
-        throw IcliError.failed("Provide an HTTP or HTTPS repository URL without credentials or whitespace.")
-    }
-    let dir = JailbreakRoot.current.jbrootPath("/etc/apt/sources.list.d")
-    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-    let file = (dir as NSString).appendingPathComponent("icli.list")
-    let line = "deb \(url) ./"
-    let existing = FileManager.default.fileExists(atPath: file) ? try String(contentsOfFile: file, encoding: .utf8) : ""
-    if existing.split(separator: "\n").contains(Substring(line)) {
-        return ["added": false, "url": url]
-    }
-    let separator = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
-    try (existing + separator + line + "\n").write(toFile: file, atomically: true, encoding: .utf8)
+    else { throw IcliError.failed("Provide an HTTP or HTTPS repository URL without credentials or whitespace.") }
+    let dir = aptSourcesDir, file = dir + "/icli.list", line = "deb \(url) ./"
+    try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let existing = fm.fileExists(atPath: file) ? try String(contentsOfFile: file, encoding: .utf8) : ""
+    if existing.split(separator: "\n").contains(Substring(line)) { return ["added": false, "url": url] }
+    let sep = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
+    try (existing + sep + line + "\n").write(toFile: file, atomically: true, encoding: .utf8)
     return ["added": true, "url": url]
 }
 
 public func crashLogs(bundleID: String?) throws -> [String: Any] {
-    let dirs = [
-        "/var/mobile/Library/Logs/CrashReporter",
-        "/var/mobile/Library/Logs/DiagnosticReports",
-        "/var/mobile/Library/Logs/CrashReporter/Retired",
-    ]
+    let dirs = ["CrashReporter", "DiagnosticReports", "CrashReporter/Retired"].map { "/var/mobile/Library/Logs/" + $0 }
+    let appName = bundleID.flatMap { try? appInfo($0)["executable"] as? String }.map { ($0 as NSString).lastPathComponent }
+    let needles = [bundleID, appName].compactMap(\.self)
     var files: [(String, Date)] = []
-    let appName = bundleID.flatMap { try? appInfo($0)["executable"] as? String }
-        .map { ($0 as NSString).lastPathComponent }
     for dir in dirs {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
-        for name in names {
-            guard name.hasSuffix(".ips") || name.hasSuffix(".crash") else { continue }
-            if let bundleID, !name.localizedCaseInsensitiveContains(bundleID),
-               appName.map({ name.localizedCaseInsensitiveContains($0) }) != true
-            {
-                continue
-            }
-            let path = (dir as NSString).appendingPathComponent(name)
-            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
-            files.append((path, attributes?[.modificationDate] as? Date ?? .distantPast))
+        for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where name.hasSuffix(".ips") || name.hasSuffix(".crash") {
+            if bundleID != nil, !needles.contains(where: { name.localizedCaseInsensitiveContains($0) }) { continue }
+            let path = dir + "/" + name
+            files.append((path, (try? fm.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast))
         }
     }
     return ["crashes": files.sorted { $0.1 > $1.1 }.map(\.0), "count": files.count]
 }
 
-/// The most a crash report read answers, in bytes.
 public let crashReadLimit: ClosedRange<Int> = 1 ... 64 * 1024 * 1024
 
-/// Reads one crash report as UTF-8 text. With `maxBytes`, at most that many
-/// bytes are read, cut back to a whole character, and `truncated` says the
-/// report goes on; `size` is always the whole file's.
 public func readCrashLog(_ path: String, maxBytes: Int? = nil) throws -> [String: Any] {
-    if let maxBytes, !crashReadLimit.contains(maxBytes) {
-        throw IcliError.failed("max-bytes must be 1–67108864")
-    }
+    try ensure(maxBytes.map(crashReadLimit.contains) ?? true, "max-bytes must be 1–67108864")
     let prefix: FilePrefix
-    do {
-        prefix = try FilePrefix.read(path, limit: maxBytes)
-    } catch let error as FilePrefixError {
-        throw IcliError.failed("crash report: \(error.message)")
-    }
+    do { prefix = try FilePrefix.read(path, limit: maxBytes) }
+    catch let error as FilePrefixError { throw IcliError.failed("crash report: \(error.message)") }
     let data = prefix.truncated ? FilePrefix.utf8Prefix(prefix.data) : prefix.data
-    guard let text = String(data: data, encoding: .utf8) else {
-        throw IcliError.failed("crash report is not UTF-8 text")
-    }
-    return [
-        "path": path,
-        "content": text,
-        "size": prefix.size,
-        "bytes": data.count,
-        "encoding": "utf8",
-        "truncated": prefix.truncated,
-    ]
+    guard let text = String(data: data, encoding: .utf8) else { throw IcliError.failed("crash report is not UTF-8 text") }
+    return ["path": path, "content": text, "size": prefix.size, "bytes": data.count, "encoding": "utf8", "truncated": prefix.truncated]
 }
 
 public func dumpKeychain() throws -> [String: Any] {
@@ -97,284 +56,126 @@ public func dumpKeychain() throws -> [String: Any] {
 }
 
 public func listKeychain(
-    className: String?,
-    service: String?,
-    account: String?,
-    server: String?,
-    group: String?,
-    includeData: Bool,
-) throws -> [String: Any] {
+    className: String?, service: String?, account: String?, server: String?, group: String?, includeData: Bool) throws -> [String: Any] {
     var items: [[String: Any]] = []
-    for entry in keychainClasses(className) {
-        var query = keychainQuery(entry.secClass, service: service, account: account, server: server, group: group)
-        query[kSecMatchLimit as String] = kSecMatchLimitAll
-        query[kSecReturnAttributes as String] = true
+    let classes = className.map { n in allKeychainClasses.filter { $0.name == n || $0.alias == n } } ?? allKeychainClasses
+    for entry in classes {
+        var query = try keychainQuery(entry.name, service, account, server, group)
+        query[kSecMatchLimit as String] = kSecMatchLimitAll; query[kSecReturnAttributes as String] = true
         let withData = includeData && entry.passwords
-        if withData {
-            query[kSecReturnData as String] = true
-        }
+        if withData { query[kSecReturnData as String] = true }
         var result: CFTypeRef?
         var status = SecItemCopyMatching(query as CFDictionary, &result)
         if status != errSecSuccess, withData {
-            query.removeValue(forKey: kSecReturnData as String)
-            result = nil
+            query.removeValue(forKey: kSecReturnData as String); result = nil
             status = SecItemCopyMatching(query as CFDictionary, &result)
         }
-        if status == errSecItemNotFound {
-            continue
-        }
-        try throwIfKeychain(status, action: "query")
-        let rows = result as? [[String: Any]] ?? []
-        items.append(contentsOf: rows.map { encodeKeychainItem($0, className: entry.name, includeData: withData) })
+        if status == errSecItemNotFound { continue }
+        try throwIfKeychain(status, "query")
+        items += (result as? [[String: Any]] ?? []).map { encodeKeychainItem($0, entry.name, includeData: withData) }
     }
     return ["items": items, "count": items.count]
 }
 
 public func getKeychain(
-    className: String,
-    service: String?,
-    account: String?,
-    server: String?,
-    group: String?,
-) throws -> [String: Any] {
-    let listed = try listKeychain(
-        className: className,
-        service: service,
-        account: account,
-        server: server,
-        group: group,
-        includeData: true,
-    )
-    let items = listed["items"] as? [[String: Any]] ?? []
-    if items.isEmpty {
-        throw IcliError.failed("keychain item not found")
-    }
+    className: String, service: String?, account: String?, server: String?, group: String?) throws -> [String: Any] {
+    let listed = try listKeychain(className: className, service: service, account: account, server: server, group: group, includeData: true)
+    try ensure(!appDicts(listed, "items").isEmpty, "keychain item not found")
     return listed
 }
 
 public func addKeychain(
-    className: String,
-    service: String?,
-    account: String,
-    server: String?,
-    label: String?,
-    group: String?,
-    data: String,
-) throws -> [String: Any] {
-    var item: [String: Any] = try [
-        kSecClass as String: secClass(named: className),
-        kSecAttrAccount as String: account,
-        kSecValueData as String: Data(data.utf8),
-        kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        kSecReturnAttributes as String: true,
-        kSecReturnPersistentRef as String: true,
-    ]
-    if let service, !service.isEmpty {
-        item[kSecAttrService as String] = service
-    }
-    if let server, !server.isEmpty {
-        item[kSecAttrServer as String] = server
-    }
-    if let label, !label.isEmpty {
-        item[kSecAttrLabel as String] = label
-    }
-    if let group, !group.isEmpty {
-        item[kSecAttrAccessGroup as String] = group
-    }
+    className: String, service: String?, account: String, server: String?, label: String?, group: String?, data: String) throws -> [String: Any] {
+    var item = try keychainQuery(className, service, account, server, group, label)
+    item[kSecAttrAccount as String] = account; item[kSecValueData as String] = Data(data.utf8)
+    item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    item[kSecReturnAttributes as String] = true; item[kSecReturnPersistentRef as String] = true
     var result: CFTypeRef?
-    try throwIfKeychain(SecItemAdd(item as CFDictionary, &result), action: "add")
-    guard let result else {
-        throw IcliError.failed("keychain add did not persist")
+    try throwIfKeychain(SecItemAdd(item as CFDictionary, &result), "add")
+    guard let result else { throw IcliError.failed("keychain add did not persist") }
+    guard let dict = result as? [String: Any] else {
+        return ["ok": true, "class": className, "account": account, "service": service ?? "", "data": data]
     }
-    if let dict = result as? [String: Any] {
-        var encoded = encodeKeychainItem(dict, className: className, includeData: true)
-        encoded["ok"] = true
-        encoded["data"] = data
-        return encoded
-    }
-    return [
-        "ok": true,
-        "class": className,
-        "account": account,
-        "service": service ?? "",
-        "data": data,
-    ]
+    var encoded = encodeKeychainItem(dict, className, includeData: true)
+    encoded["ok"] = true; encoded["data"] = data
+    return encoded
 }
 
 public func updateKeychain(
-    className: String,
-    service: String?,
-    account: String,
-    server: String?,
-    group: String?,
-    data: String,
-) throws -> [String: Any] {
-    let query = try keychainQuery(
-        secClass(named: className),
-        service: service,
-        account: account,
-        server: server,
-        group: group,
-    )
-    try throwIfKeychain(
-        SecItemUpdate(query as CFDictionary, [kSecValueData as String: Data(data.utf8)] as CFDictionary),
-        action: "update",
-    )
+    className: String, service: String?, account: String, server: String?, group: String?, data: String) throws -> [String: Any] {
+    let query = try keychainQuery(className, service, account, server, group)
+    try throwIfKeychain(SecItemUpdate(query as CFDictionary, [kSecValueData as String: Data(data.utf8)] as CFDictionary), "update")
     return try getKeychain(className: className, service: service, account: account, server: server, group: group)
 }
 
 public func deleteKeychain(
-    className: String,
-    service: String?,
-    account: String?,
-    server: String?,
-    group: String?,
-) throws -> [String: Any] {
-    let query = try keychainQuery(
-        secClass(named: className),
-        service: service,
-        account: account,
-        server: server,
-        group: group,
-    )
-    let status = SecItemDelete(query as CFDictionary)
-    if status == errSecItemNotFound {
-        return ["deleted": false, "message": "keychain item not found"]
-    }
-    try throwIfKeychain(status, action: "delete")
+    className: String, service: String?, account: String?, server: String?, group: String?) throws -> [String: Any] {
+    let status = try SecItemDelete(keychainQuery(className, service, account, server, group) as CFDictionary)
+    if status == errSecItemNotFound { return ["deleted": false, "message": "keychain item not found"] }
+    try throwIfKeychain(status, "delete")
     return ["deleted": true]
 }
 
-private struct KeychainClass {
-    let name: String
-    let secClass: CFString
-    let passwords: Bool
-}
-
-private func keychainClasses(_ className: String?) -> [KeychainClass] {
-    let all = [
-        KeychainClass(name: "generic_password", secClass: kSecClassGenericPassword, passwords: true),
-        KeychainClass(name: "internet_password", secClass: kSecClassInternetPassword, passwords: true),
-        KeychainClass(name: "certificate", secClass: kSecClassCertificate, passwords: false),
-        KeychainClass(name: "key", secClass: kSecClassKey, passwords: false),
-        KeychainClass(name: "identity", secClass: kSecClassIdentity, passwords: false),
-    ]
-    guard let className else { return all }
-    guard let wanted = try? secClass(named: className) else { return [] }
-    return all.filter { CFEqual($0.secClass, wanted) }
-}
-
-private func secClass(named name: String) throws -> CFString {
-    switch name {
-    case "generic_password", "generic": return kSecClassGenericPassword
-    case "internet_password", "internet": return kSecClassInternetPassword
-    case "certificate": return kSecClassCertificate
-    case "key": return kSecClassKey
-    case "identity": return kSecClassIdentity
-    default: throw IcliError.failed("unknown keychain class: \(name)")
-    }
-}
+private var allKeychainClasses: [(name: String, alias: String?, secClass: CFString, passwords: Bool)] {[
+    ("generic_password", "generic", kSecClassGenericPassword, true),
+    ("internet_password", "internet", kSecClassInternetPassword, true),
+    ("certificate", nil, kSecClassCertificate, false),
+    ("key", nil, kSecClassKey, false),
+    ("identity", nil, kSecClassIdentity, false),
+]}
 
 private func keychainQuery(
-    _ secClass: CFString,
-    service: String?,
-    account: String?,
-    server: String?,
-    group: String?,
-) -> [String: Any] {
-    var query: [String: Any] = [kSecClass as String: secClass]
-    if let service, !service.isEmpty {
-        query[kSecAttrService as String] = service
+    _ className: String, _ service: String?, _ account: String?, _ server: String?, _ group: String?, _ label: String? = nil
+) throws -> [String: Any] {
+    guard let entry = allKeychainClasses.first(where: { $0.name == className || $0.alias == className }) else {
+        throw IcliError.failed("unknown keychain class: \(className)")
     }
-    if let account, !account.isEmpty {
-        query[kSecAttrAccount as String] = account
-    }
-    if let server, !server.isEmpty {
-        query[kSecAttrServer as String] = server
-    }
-    if let group, !group.isEmpty {
-        query[kSecAttrAccessGroup as String] = group
-    }
+    var query: [String: Any] = [kSecClass as String: entry.secClass]
+    for (key, value) in [
+        (kSecAttrService, service), (kSecAttrAccount, account),
+        (kSecAttrServer, server), (kSecAttrAccessGroup, group), (kSecAttrLabel, label),
+    ] { if let value, !value.isEmpty { query[key as String] = value } }
     return query
 }
 
-private func encodeKeychainItem(_ item: [String: Any], className: String, includeData: Bool) -> [String: Any] {
+private func encodeKeychainItem(_ item: [String: Any], _ className: String, includeData: Bool) -> [String: Any] {
     var copy: [String: Any] = ["class": className, "source": "security"]
-    if let acct = item[kSecAttrAccount as String] {
-        copy["account"] = "\(acct)"
-    }
-    if let svc = item[kSecAttrService as String] {
-        copy["service"] = "\(svc)"
-    }
-    if let label = item[kSecAttrLabel as String] {
-        copy["label"] = "\(label)"
-    }
-    if let server = item[kSecAttrServer as String] {
-        copy["server"] = "\(server)"
-    }
-    if let group = item[kSecAttrAccessGroup as String] {
-        copy["group"] = "\(group)"
-    }
+    for (attr, out) in [
+        (kSecAttrAccount, "account"), (kSecAttrService, "service"),
+        (kSecAttrLabel, "label"), (kSecAttrServer, "server"), (kSecAttrAccessGroup, "group"),
+    ] { if let value = item[attr as String] { copy[out] = "\(value)" } }
     if includeData, let data = item[kSecValueData as String] as? Data {
         copy["data"] = String(data: data, encoding: .utf8) ?? data.base64EncodedString()
     }
     return copy
 }
 
-private func throwIfKeychain(_ status: OSStatus, action: String) throws {
-    if status == errSecSuccess {
-        return
+private func throwIfKeychain(_ status: OSStatus, _ action: String) throws {
+    guard status != errSecSuccess else { return }
+    switch status {
+    case errSecItemNotFound: throw IcliError.failed("keychain item not found")
+    case errSecDuplicateItem: throw IcliError.failed("keychain item already exists")
+    case errSecInteractionNotAllowed: throw IcliError.failed("keychain unavailable while device is locked")
+    default: throw IcliError.failed("keychain \(action) status \(status)")
     }
-    if status == errSecItemNotFound {
-        throw IcliError.failed("keychain item not found")
-    }
-    if status == errSecDuplicateItem {
-        throw IcliError.failed("keychain item already exists")
-    }
-    if status == errSecInteractionNotAllowed {
-        throw IcliError.failed("keychain unavailable while device is locked")
-    }
-    throw IcliError.failed("keychain \(action) status \(status)")
 }
 
 public func sslKillswitchStatus() -> [String: Any] {
     let root = JailbreakRoot.current
-    let candidates = [
-        root.jbrootPath("/Library/MobileSubstrate/DynamicLibraries/SSLKillSwitch2.dylib"),
-        root.jbrootPath("/usr/lib/TweakInject/SSLKillSwitch2.dylib"),
-    ]
-    return ["present": candidates.contains(where: FileManager.default.fileExists)]
+    let paths = ["/Library/MobileSubstrate/DynamicLibraries", "/usr/lib/TweakInject"].map { root.jbrootPath("\($0)/SSLKillSwitch2.dylib") }
+    return ["present": paths.contains(where: fm.fileExists)]
 }
 
-/// Captures from the interface's BPF device (root) into a pcap file and
-/// returns a summary of the first packets. Filters accept
-/// `[tcp|udp|icmp] [src|dst] port N [src|dst] host A`, joined with `and`.
 public func capturePackets(
-    seconds: TimeInterval,
-    interface: String = "en0",
-    filter: String? = nil,
-    output: String? = nil,
-) throws -> [String: Any] {
-    guard seconds.isFinite, (1 ... 60).contains(seconds) else {
-        throw IcliError.failed("Capture duration must be between 1 and 60 seconds.")
-    }
-    guard !interface.isEmpty, interface.utf8.count <= 15,
-          interface.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" })
-    else {
-        throw IcliError.failed("Provide a network interface name.")
-    }
+    seconds: TimeInterval, interface: String = "en0", filter: String? = nil, output: String? = nil) throws -> [String: Any] {
+    try ensure(seconds.isFinite && (1 ... 60).contains(seconds), "Capture duration must be between 1 and 60 seconds.")
+    let valid = !interface.isEmpty && interface.utf8.count <= 15 && interface.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+    try ensure(valid, "Provide a network interface name.")
     let out = output ?? JailbreakRoot.current.scratchDirectory() + "/icli-\(UUID().uuidString).pcap"
     var payload: [String: Any]
-    do {
-        payload = try decodeBridgeJSON(
-            takeCString(icli_capture_packets_json(interface, filter, seconds, out)),
-            "capture response",
-        )
-    } catch {
-        try? FileManager.default.removeItem(atPath: out)
-        throw error
-    }
+    do { payload = try bridgeJSON(icli_capture_packets_json(interface, filter, seconds, out), "capture response") }
+    catch { try? fm.removeItem(atPath: out); throw error }
     payload["seconds"] = seconds
-    payload["file_bytes"] = (try? FileManager.default.attributesOfItem(atPath: out)[.size] as? Int) ?? 0
+    payload["file_bytes"] = (try? fm.attributesOfItem(atPath: out)[.size] as? Int) ?? 0
     return payload
 }

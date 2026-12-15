@@ -1,80 +1,42 @@
 import Foundation
 
-// The syslog filter's validation and the crash report's bounded read,
-// checked on the Mac: compiles the Foundation-only SyslogFilter.swift and
-// FilePrefix.swift on their own.
-
-enum TestFailure: Error {
-    case check(String)
-}
-
-func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
-    guard try condition() else { throw TestFailure.check(message) }
-}
+struct Fail: Error, CustomStringConvertible { let description: String }
+func check(_ ok: @autoclosure () throws -> Bool, _ m: String) throws { guard try ok() else { throw Fail(description: m) } }
 
 func filterProblems() throws {
-    try check(SyslogFilter().problem == nil, "the empty filter is valid")
-    for level in SyslogFilter.levels {
-        try check(SyslogFilter(level: level).problem == nil, "level \(level) is valid")
-    }
-    try check(SyslogFilter(level: "verbose").problem != nil, "an unknown level is refused")
-    try check(SyslogFilter(pid: 0).problem != nil, "pid 0 is refused")
-    try check(SyslogFilter(subsystem: "a\0b").problem != nil, "a NUL is refused")
-    try check(SyslogFilter(messageContains: String(repeating: "x", count: 1025)).problem != nil, "a long filter is refused")
-    try check(SyslogFilter(messageContains: String(repeating: "x", count: 1024)).problem == nil, "1024 bytes is allowed")
-    let entry = SyslogEntry(date: Date(timeIntervalSince1970: 1.25), process: "p", pid: 3, subsystem: "s", category: "c", level: "error", message: "m")
-    let json = entry.jsonObject
-    try check(JSONSerialization.isValidJSONObject(json), "an entry is JSON")
-    try check((json["date"] as? String)?.contains(".250") == true, "the date keeps its fraction: \(json["date"] ?? "")")
-    try check(SyslogEntry(date: nil, process: "", pid: 0, subsystem: "", category: "", level: "", message: "").jsonObject["date"] as? String == "", "no date")
+    try check(SyslogFilter().problem == nil, "empty filter invalid")
+    for l in SyslogFilter.levels { try check(SyslogFilter(level: l).problem == nil, "level \(l) invalid") }
+    for f in [SyslogFilter(level: "verbose"), SyslogFilter(pid: 0), SyslogFilter(subsystem: "a\0b"),
+              SyslogFilter(messageContains: String(repeating: "x", count: 1025))] { try check(f.problem != nil, "invalid filter accepted") }
+    try check(SyslogFilter(messageContains: String(repeating: "x", count: 1024)).problem == nil, "1024 bytes refused")
+    let json = SyslogEntry(date: Date(timeIntervalSince1970: 1.25), process: "p", pid: 3, subsystem: "s", category: "c", level: "error", message: "m").jsonObject
+    try check(JSONSerialization.isValidJSONObject(json) && (json["date"] as? String)?.contains(".250") == true, "entry JSON: \(json)")
+    try check(SyslogEntry(date: nil, process: "", pid: 0, subsystem: "", category: "", level: "", message: "").jsonObject["date"] as? String == "", "nil date")
 }
 
-func utf8Cut() throws {
-    let text = "ab中🌱"
-    let bytes = Data(text.utf8)
-    for length in 0 ... bytes.count {
-        let cut = FilePrefix.utf8Prefix(bytes.prefix(length))
-        try check(String(data: cut, encoding: .utf8) != nil, "a cut at \(length) is whole characters")
-        try check(length - cut.count < 4, "a cut drops at most three bytes")
+func utf8AndBoundedRead(_ dir: String) throws {
+    let bytes = Data("ab中🌱".utf8)
+    for len in 0 ... bytes.count {
+        let cut = FilePrefix.utf8Prefix(bytes.prefix(len))
+        try check(String(data: cut, encoding: .utf8) != nil && len - cut.count < 4, "bad cut at \(len)")
     }
-    try check(FilePrefix.utf8Prefix(bytes.prefix(5)).count == 5, "a whole character is kept")
-    try check(FilePrefix.utf8Prefix(bytes.prefix(4)).count == 2, "half a character is dropped")
-}
-
-func boundedRead(_ directory: String) throws {
-    let path = directory + "/report.ips"
-    let text = String(repeating: "line 中\n", count: 1000)
+    try check(FilePrefix.utf8Prefix(bytes.prefix(5)).count == 5 && FilePrefix.utf8Prefix(bytes.prefix(4)).count == 2, "char boundary cut")
+    let path = dir + "/report.ips", text = String(repeating: "line 中\n", count: 1000), size = text.utf8.count
     try text.write(toFile: path, atomically: true, encoding: .utf8)
-    let size = text.utf8.count
-    let whole = try FilePrefix.read(path, limit: nil)
-    try check(whole.data.count == size && whole.size == size && !whole.truncated, "an unbounded read is the whole file")
-    let bounded = try FilePrefix.read(path, limit: 100)
-    try check(bounded.data.count == 100 && bounded.size == size && bounded.truncated, "a bounded read stops at its limit")
-    let larger = try FilePrefix.read(path, limit: size * 2)
-    try check(larger.data.count == size && !larger.truncated, "a limit above the size reads it all")
-    do {
-        _ = try FilePrefix.read(directory, limit: 10)
-        try check(false, "a directory is refused")
-    } catch FilePrefixError.notRegular {}
-    let fifo = directory + "/fifo"
-    try check(mkfifo(fifo, 0o600) == 0, "mkfifo")
-    do {
-        _ = try FilePrefix.read(fifo, limit: 10)
-        try check(false, "a FIFO is refused")
-    } catch FilePrefixError.notRegular {}
-    do {
-        _ = try FilePrefix.read(directory + "/missing.ips", limit: nil)
-        try check(false, "a missing file is refused")
-    } catch FilePrefixError.open {}
+    let whole = try FilePrefix.read(path, limit: nil), bounded = try FilePrefix.read(path, limit: 100), larger = try FilePrefix.read(path, limit: size * 2)
+    try check(whole.data.count == size && whole.size == size && !whole.truncated, "unbounded read")
+    try check(bounded.data.count == 100 && bounded.size == size && bounded.truncated, "bounded read")
+    try check(larger.data.count == size && !larger.truncated, "larger limit")
+    func refuse(_ p: String, _ lim: Int?, _ msg: String, _ ok: (FilePrefixError) -> Bool) throws {
+        do { _ = try FilePrefix.read(p, limit: lim); try check(false, msg) } catch let e as FilePrefixError where ok(e) {}
+    }
+    let isNotReg: (FilePrefixError) -> Bool = { if case .notRegular = $0 { return true }; return false }
+    try refuse(dir, 10, "directory accepted", isNotReg)
+    let fifo = dir + "/fifo"; try check(mkfifo(fifo, 0o600) == 0, "mkfifo"); try refuse(fifo, 10, "FIFO accepted", isNotReg)
+    try refuse(dir + "/missing.ips", nil, "missing file accepted") { if case .open = $0 { return true }; return false }
 }
 
-let directory = CommandLine.arguments[1]
 do {
-    try filterProblems()
-    try utf8Cut()
-    try boundedRead(directory)
+    try filterProblems(); try utf8AndBoundedRead(CommandLine.arguments[1])
     print("syslog filter validation and crash report reads: all checks passed")
-} catch {
-    FileHandle.standardError.write(Data("FAIL: \(error)\n".utf8))
-    exit(1)
-}
+} catch { FileHandle.standardError.write(Data("FAIL: \(error)\n".utf8)); exit(1) }

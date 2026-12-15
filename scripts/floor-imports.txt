@@ -35,6 +35,9 @@ objc_retainAutoreleaseReturnValue
 objc_retainBlock
 objc_storeStrong
 objc_unsafeClaimAutoreleasedReturnValue
+# Swift's ObjectiveC.autoreleasepool calls the leading-underscore libobjc SPI.
+_objc_autoreleasePoolPop
+_objc_autoreleasePoolPush
 _objc_empty_cache
 __objc_personality_v0
 OBJC_EHTYPE_$_NSException
@@ -142,6 +145,7 @@ swift_initEnumMetadataMultiPayload
 swift_initStackObject
 swift_initStaticObject
 swift_initStructMetadata
+swift_isClassType
 swift_isEscapingClosureAtFileLocation
 swift_isUniquelyReferenced_nonNull_native
 swift_isUniquelyReferencedNonObjC_nonNull_bridgeObject
