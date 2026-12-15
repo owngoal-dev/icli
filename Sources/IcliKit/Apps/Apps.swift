@@ -114,20 +114,38 @@ public func killApp(_ bundleID: String, force: Bool) throws -> [String: Any] {
     let app = try appInfo(bundleID)
     let processes = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
     let pids = appPIDs(app, in: processes)
+    if pids.isEmpty {
+        return ["killed": bundleID, "pids": pids, "already_stopped": true, "sigkill": false]
+    }
+    try signalApp(pids, SIGTERM)
+    var remaining = try runningAppPIDs(app, within: 5)
+    // An app that ignores SIGTERM would otherwise never stop.
+    let escalated = !remaining.isEmpty
+    if escalated {
+        try signalApp(remaining, SIGKILL)
+        remaining = try runningAppPIDs(app, within: 2)
+    }
+    guard remaining.isEmpty else { throw IcliError.failed("app is still running: \(bundleID)") }
+    return ["killed": bundleID, "pids": pids, "already_stopped": false, "sigkill": escalated]
+}
+
+private func signalApp(_ pids: [Int], _ signal: Int32) throws {
     for pid in pids {
-        if Darwin.kill(Int32(pid), SIGTERM) != 0, errno != ESRCH {
+        if Darwin.kill(Int32(pid), signal) != 0, errno != ESRCH {
             throw IcliError.failed("could not stop app: \(String(cString: strerror(errno)))")
         }
     }
-    let deadline = ProcessInfo.processInfo.systemUptime + 5
-    repeat {
-        let remaining = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
-        if appPIDs(app, in: remaining).isEmpty {
-            return ["killed": bundleID, "pids": pids, "already_stopped": pids.isEmpty]
-        }
+}
+
+/// Polls until none of the app's processes remain or `seconds` pass; returns the ones still running.
+private func runningAppPIDs(_ app: [String: Any], within seconds: TimeInterval) throws -> [Int] {
+    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+    while true {
+        let processes = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
+        let remaining = appPIDs(app, in: processes)
+        if remaining.isEmpty || ProcessInfo.processInfo.systemUptime >= deadline { return remaining }
         Thread.sleep(forTimeInterval: 0.1)
-    } while ProcessInfo.processInfo.systemUptime < deadline
-    throw IcliError.failed("app is still running: \(bundleID)")
+    }
 }
 
 /// Installs a .deb, registers a .app, or installs an .ipa into the
