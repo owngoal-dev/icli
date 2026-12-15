@@ -7,85 +7,40 @@ case "${1:-rootless}" in
   *) echo "unknown package layout: $1" >&2; exit 64 ;;
 esac
 root="$PWD/.build/install-fixtures"
-app="$root/Payload/IcliInstallFixture.app"
-# stamp BUNDLE IDENTIFIER NAME ENTITLEMENTS_OUT [--container]: gives a TestHost
-# copy its own identity. A container fixture drops the TestHost's entitlements.
-stamp() {
-  python3 - "$@" <<'PY'
-import plistlib, sys
-from pathlib import Path
-bundle, identifier, name, entitlements = sys.argv[1:5]
-container = sys.argv[5:] == ['--container']
-info = plistlib.loads(Path('Tests/TestHost/Info.plist').read_bytes())
-info.pop('CFBundleURLTypes', None)
-info['CFBundleIdentifier'] = identifier
-info['CFBundleDisplayName'] = name
-(Path(bundle) / 'Info.plist').write_bytes(plistlib.dumps(info))
-ent = {'get-task-allow': True} if container else plistlib.loads(Path('Tests/TestHost/entitlements.plist').read_bytes())
-ent['application-identifier'] = identifier
-Path(entitlements).write_bytes(plistlib.dumps(ent))
-PY
+sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+make_app() {
+  mkdir -p "$1"; cp .build/testhost-app/IcliTestHost "$1/IcliTestHost"
+  python3 -c "import plistlib,sys; from pathlib import Path
+b,bid,name,ent,*fl=sys.argv[1:]; i=plistlib.loads(Path('Tests/TestHost/Info.plist').read_bytes())
+i.pop('CFBundleURLTypes',None); i.update(CFBundleIdentifier=bid,CFBundleDisplayName=name)
+(Path(b)/'Info.plist').write_bytes(plistlib.dumps(i))
+e={'get-task-allow':True} if '--container' in fl else plistlib.loads(Path('Tests/TestHost/entitlements.plist').read_bytes())
+e['application-identifier']=bid; Path(ent).write_bytes(plistlib.dumps(e))" "$@"
 }
-mkdir -p "$app" "$root/deb/DEBIAN" "$root/deb/var/mobile/Library/Caches/icli-install-test"
-for version in 1 2; do
-  xcrun clang -target arm64-apple-ios15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
-    -Wall -Wextra -Werror -DICLI_DAEMON_VERSION="$version" Tests/LaunchdKickstart/main.c \
-    -o "$root/kickstart-daemon-$version"
-  ldid -S "$root/kickstart-daemon-$version"
+mkdir -p "$root/deb/DEBIAN" "$root/deb/var/mobile/Library/Caches/icli-install-test"
+for v in 1 2; do
+  xcrun clang -target arm64-apple-ios15.0 -isysroot "$sdk" -Wall -Wextra -Werror -DICLI_DAEMON_VERSION="$v" Tests/LaunchdKickstart/main.c -o "$root/kickstart-daemon-$v"
+  ldid -S "$root/kickstart-daemon-$v"
 done
-cp .build/testhost-app/IcliTestHost "$app/IcliTestHost"
-stamp "$app" dev.owngoal.icli.InstallFixture 'icli Install Fixture' "$root/entitlements.plist"
-ldid -S"$root/entitlements.plist" "$app"
-# A separate identity keeps on-device self-tests away from install acceptance.
-selftest="$root/SelfTestFixture.app"
-mkdir -p "$selftest"
-cp "$app/IcliTestHost" "$selftest/IcliTestHost"
-stamp "$selftest" dev.owngoal.icli.SelfTestFixture 'icli Self-Test Fixture' "$root/selftest-entitlements.plist"
-ldid -S"$root/selftest-entitlements.plist" "$selftest/IcliTestHost"
-ldid -S"$root/selftest-entitlements.plist" "$selftest"
+make_app "$root/Payload/IcliInstallFixture.app" dev.owngoal.icli.InstallFixture 'icli Install Fixture' "$root/entitlements.plist"
+ldid -S"$root/entitlements.plist" "$root/Payload/IcliInstallFixture.app"
+make_app "$root/SelfTestFixture.app" dev.owngoal.icli.SelfTestFixture 'icli Self-Test Fixture' "$root/selftest-entitlements.plist"
+ldid -S"$root/selftest-entitlements.plist" "$root/SelfTestFixture.app/IcliTestHost"
+ldid -S"$root/selftest-entitlements.plist" "$root/SelfTestFixture.app"
 (cd "$root" && rm -f icli-install-fixture.ipa && zip -qr icli-install-fixture.ipa Payload)
-# An App Store-shaped app for container installs: sandboxed in its data
-# container, without the TestHost's platform and no-sandbox entitlements.
-container="$root/container/Payload/IcliContainerFixture.app"
-rm -rf "$root/container"
-mkdir -p "$container"
-cp "$app/IcliTestHost" "$container/IcliTestHost"
-stamp "$container" dev.owngoal.icli.ContainerFixture 'icli Container Fixture' "$root/container-entitlements.plist" --container
-# A plug-in, so a container install shows whether LaunchServices registered
-# it. Nothing configures the tunnel, so the extension is never launched.
-# Signing the app below signs it too, with the app's entitlements.
-extension="$container/PlugIns/IcliContainerFixtureTunnel.appex"
-mkdir -p "$extension"
-cp "$app/IcliTestHost" "$extension/IcliContainerFixtureTunnel"
-python3 - "$extension" <<'PY'
-import plistlib, sys
-from pathlib import Path
-bundle = sys.argv[1]
-identifier = 'dev.owngoal.icli.ContainerFixture.Tunnel'
-(Path(bundle) / 'Info.plist').write_bytes(plistlib.dumps({
-    'CFBundleIdentifier': identifier,
-    'CFBundleExecutable': 'IcliContainerFixtureTunnel',
-    'CFBundleName': 'IcliContainerFixtureTunnel',
-    'CFBundlePackageType': 'XPC!',
-    'CFBundleVersion': '1',
-    'CFBundleShortVersionString': '1.0',
-    'CFBundleSupportedPlatforms': ['iPhoneOS'],
-    'MinimumOSVersion': '15.0',
-    'NSExtension': {
-        'NSExtensionPointIdentifier': 'com.apple.networkextension.packet-tunnel',
-        'NSExtensionPrincipalClass': 'NSObject',
-    },
-}))
-PY
-ldid -S"$root/container-entitlements.plist" "$container"
+# App Store-shaped sandboxed fixture plus a plug-in so container install checks extension registration.
+rm -rf -- .build/install-fixtures/container
+ctr="$root/container/Payload/IcliContainerFixture.app"; ext="$ctr/PlugIns/IcliContainerFixtureTunnel.appex"
+make_app "$ctr" dev.owngoal.icli.ContainerFixture 'icli Container Fixture' "$root/container-entitlements.plist" --container
+mkdir -p "$ext"; cp "$ctr/IcliTestHost" "$ext/IcliContainerFixtureTunnel"
+python3 -c "import plistlib,sys; from pathlib import Path
+(Path(sys.argv[1])/'Info.plist').write_bytes(plistlib.dumps({
+ 'CFBundleIdentifier':'dev.owngoal.icli.ContainerFixture.Tunnel','CFBundleExecutable':'IcliContainerFixtureTunnel',
+ 'CFBundleName':'IcliContainerFixtureTunnel','CFBundlePackageType':'XPC!','CFBundleVersion':'1',
+ 'CFBundleShortVersionString':'1.0','CFBundleSupportedPlatforms':['iPhoneOS'],'MinimumOSVersion':'15.0',
+ 'NSExtension':{'NSExtensionPointIdentifier':'com.apple.networkextension.packet-tunnel','NSExtensionPrincipalClass':'NSObject'}}))" "$ext"
+ldid -S"$root/container-entitlements.plist" "$ctr"
 (cd "$root/container" && rm -f ../icli-container-fixture.ipa && zip -qr ../icli-container-fixture.ipa Payload)
-cat > "$root/deb/DEBIAN/control" <<CONTROL
-Package: dev.owngoal.icli.installtest
-Name: icli install acceptance fixture
-Version: 1.0
-Architecture: $ARCH
-Maintainer: OwnGoal
-Description: Removable data-only installation fixture
-CONTROL
+printf 'Package: dev.owngoal.icli.installtest\nName: icli install acceptance fixture\nVersion: 1.0\nArchitecture: %s\nMaintainer: OwnGoal\nDescription: Removable data-only installation fixture\n' "$ARCH" > "$root/deb/DEBIAN/control"
 printf 'icli installation verified\n' > "$root/deb/var/mobile/Library/Caches/icli-install-test/marker.txt"
 dpkg-deb --root-owner-group -b "$root/deb" "$root/icli-install-fixture.deb"

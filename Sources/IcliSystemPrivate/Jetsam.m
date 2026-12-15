@@ -1,99 +1,52 @@
 #import "IcliSystemPrivate.h"
 #import "SystemJSON.h"
-#import <Foundation/Foundation.h>
 #import <errno.h>
-#import <string.h>
 #import <sys/sysctl.h>
 
-// The kernel's jetsam bands. memorystatus_control(2) and its priority entry
-// are not in the public SDK; both are declared here from XNU's
-// bsd/sys/kern_memorystatus.h. The list is readable by root and by a process
-// holding com.apple.private.memorystatus; anything else gets EPERM, which is
-// reported as a field rather than an error so the rest of the snapshot stands.
-extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
-extern int proc_name(int pid, void *buffer, uint32_t buffersize);
+extern int memorystatus_control(uint32_t cmd, int32_t pid, uint32_t flags, void *buf, size_t bufsize);
+extern int proc_name(int pid, void *buf, uint32_t bufsize);
+typedef struct { int32_t pid, priority; uint64_t user_data; int32_t limit; uint32_t state; } IcliMemEntry;
 
-#define MEMORYSTATUS_CMD_GET_PRIORITY_LIST 1
-
-typedef struct {
-    int32_t pid;
-    int32_t priority;
-    uint64_t user_data;
-    int32_t limit; // MB
-    uint32_t state;
-} IcliMemorystatusPriorityEntry;
-
-/// Every process in a jetsam band, or nil with `error` describing why not.
-/// The kernel answers EINVAL when the buffer is smaller than the list, which
-/// grows whenever a process starts between the size query and the read, so
-/// the buffer has slack and a short list is retried.
+// Retries on EINVAL when the priority list grows between size query and read.
 static NSArray *priorityList(NSString **error) {
-    IcliMemorystatusPriorityEntry *entries = NULL;
+    IcliMemEntry *entries = NULL;
     int written = 0;
-    const int attempts = 3;
-    for (int attempt = 0; attempt < attempts; attempt++) {
+    for (int i = 0; i < 3; i++) {
         errno = 0;
-        int size = memorystatus_control(MEMORYSTATUS_CMD_GET_PRIORITY_LIST, 0, 0, NULL, 0);
-        if (size <= 0) {
-            *error = @(strerror(errno ?: EINVAL));
-            return nil;
-        }
-        size_t capacity = (size_t)size + 64 * sizeof(*entries);
-        entries = calloc(1, capacity);
-        if (!entries) {
-            *error = @"priority list allocation failed";
-            return nil;
-        }
+        int size = memorystatus_control(1, 0, 0, NULL, 0); // MEMORYSTATUS_CMD_GET_PRIORITY_LIST
+        if (size <= 0) { *error = @(strerror(errno ?: EINVAL)); return nil; }
+        size_t cap = (size_t)size + 64 * sizeof(*entries);
+        if (!(entries = calloc(1, cap))) { *error = @"priority list allocation failed"; return nil; }
         errno = 0;
-        written = memorystatus_control(MEMORYSTATUS_CMD_GET_PRIORITY_LIST, 0, 0, entries, capacity);
-        if (written > 0) break;
-        int failure = errno ?: EINVAL;
+        if ((written = memorystatus_control(1, 0, 0, entries, cap)) > 0) break;
+        int err = errno ?: EINVAL;
         free(entries);
-        entries = NULL;
-        if (failure != EINVAL || attempt == attempts - 1) {
-            *error = @(strerror(failure));
-            return nil;
-        }
+        if (err != EINVAL || i == 2) { *error = @(strerror(err)); return nil; }
     }
     NSMutableArray *rows = [NSMutableArray array];
     for (size_t i = 0; i < (size_t)written / sizeof(*entries); i++) {
         char name[256] = {0};
-        proc_name(entries[i].pid, name, sizeof(name));
-        [rows addObject:@{
-            @"pid": @(entries[i].pid),
-            @"name": icli_system_string(name, sizeof(name)),
-            @"priority": @(entries[i].priority),
-            @"limit_mb": @(entries[i].limit),
-            @"state": @(entries[i].state),
-            @"user_data": @(entries[i].user_data),
-        }];
+        IcliMemEntry *e = &entries[i];
+        proc_name(e->pid, name, sizeof(name));
+        [rows addObject:@{@"pid": @(e->pid), @"name": icli_system_string(name, sizeof(name)), @"priority": @(e->priority),
+                          @"limit_mb": @(e->limit), @"state": @(e->state), @"user_data": @(e->user_data)}];
     }
     free(entries);
     return rows;
 }
 
-/// Zero-initialised, so a 32-bit sysctl read into the low half still reads back
-/// correctly; a name this kernel does not have is left out.
-static void addSysctl(NSMutableDictionary *memory, NSString *key, const char *name) {
-    uint64_t value = 0;
-    size_t size = sizeof(value);
-    if (sysctlbyname(name, &value, &size, NULL, 0) != 0) return;
-    memory[key] = @(value);
-}
-
 char *icli_jetsam_json(void) {
-    NSMutableDictionary *result = [NSMutableDictionary dictionary];
     NSString *error = nil;
     NSArray *priorities = priorityList(&error);
-    if (priorities) {
-        result[@"priorities"] = priorities;
-    } else {
-        result[@"priorities_error"] = error;
+    NSMutableDictionary *mem = [NSMutableDictionary dictionary];
+    struct { NSString *__unsafe_unretained k; const char *n; } syms[] = {
+        {@"hw_memsize", "hw.memsize"}, {@"memorystatus_level", "kern.memorystatus_level"},
+        {@"memorystatus_vm_pressure_level", "kern.memorystatus_vm_pressure_level"},
+    };
+    for (size_t i = 0; i < 3; i++) {
+        uint64_t v = 0; // Zero-init so 32-bit sysctls read back cleanly.
+        size_t sz = sizeof(v);
+        if (sysctlbyname(syms[i].n, &v, &sz, NULL, 0) == 0) mem[syms[i].k] = @(v);
     }
-    NSMutableDictionary *memory = [NSMutableDictionary dictionary];
-    addSysctl(memory, @"hw_memsize", "hw.memsize");
-    addSysctl(memory, @"memorystatus_level", "kern.memorystatus_level");
-    addSysctl(memory, @"memorystatus_vm_pressure_level", "kern.memorystatus_vm_pressure_level");
-    result[@"memory"] = memory;
-    return icli_system_json(result);
+    return icli_system_json(@{priorities ? @"priorities" : @"priorities_error": priorities ?: error, @"memory": mem});
 }

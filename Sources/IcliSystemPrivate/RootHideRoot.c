@@ -6,48 +6,32 @@
 #include <string.h>
 #include <sys/stat.h>
 
-// RootHide keeps its bootstrap in `.jbroot-<16 hex digits>` beside the app
-// bundle containers. The last byte of that number is the XOR of the seven
-// before it, which tells a root from a directory that only looks like one.
-
+// `.jbroot-<16 hex>` where the low byte equals the XOR of the upper seven bytes.
 bool icli_roothide_root_name(const char *name) {
-    static const char prefix[] = ".jbroot-";
-    if (!name || strncmp(name, prefix, sizeof(prefix) - 1) != 0) return false;
-    const char *digits = name + sizeof(prefix) - 1;
-    if (strlen(digits) != 16) return false;
-    for (int i = 0; i < 16; i++) {
-        if (!isxdigit((unsigned char)digits[i])) return false;
-    }
-    uint64_t value = strtoull(digits, NULL, 16);
+    if (!name || strncmp(name, ".jbroot-", 8) != 0) return false;
+    const char *d = name + 8;
+    for (int i = 0; i < 16; i++) if (!isxdigit((unsigned char)d[i])) return false;
+    if (d[16]) return false;
+    uint64_t v = strtoull(d, NULL, 16);
     uint8_t check = 0;
-    for (int shift = 8; shift < 64; shift += 8) check ^= (uint8_t)(value >> shift);
-    return check == (uint8_t)value;
+    for (int s = 8; s < 64; s += 8) check ^= (uint8_t)(v >> s);
+    return check == (uint8_t)v;
 }
 
-/// The one RootHide root directory in `parent`, or NULL when it holds none
-/// or several: nothing here can say which of two is in use. A link with a
-/// root's name is not a root. The caller frees the path.
+// Unique real (non-symlink) RootHide root directory in `parent`, or NULL.
 char *icli_roothide_root_in(const char *parent) {
-    DIR *directory = parent ? opendir(parent) : NULL;
-    if (!directory) return NULL;
+    DIR *dir = parent ? opendir(parent) : NULL;
+    if (!dir) return NULL;
     char *found = NULL;
     int count = 0;
-    struct dirent *entry;
-    while ((entry = readdir(directory))) {
-        if (!icli_roothide_root_name(entry->d_name)) continue;
+    for (struct dirent *e; (e = readdir(dir));) {
         char *path = NULL;
-        if (asprintf(&path, "%s/%s", parent, entry->d_name) < 0) continue;
-        struct stat info;
-        if (lstat(path, &info) != 0 || !S_ISDIR(info.st_mode) || count++ > 0) {
-            free(path);
-            continue;
-        }
-        found = path;
+        struct stat st;
+        if (!icli_roothide_root_name(e->d_name) || asprintf(&path, "%s/%s", parent, e->d_name) < 0) continue;
+        if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode) && count++ == 0) found = path;
+        else free(path);
     }
-    closedir(directory);
-    if (count != 1) {
-        free(found);
-        return NULL;
-    }
+    closedir(dir);
+    if (count != 1) { free(found); return NULL; }
     return found;
 }

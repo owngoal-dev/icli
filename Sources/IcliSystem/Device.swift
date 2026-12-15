@@ -2,35 +2,19 @@ import Darwin
 import Foundation
 import IcliSystemPrivate
 
-/// Model, kernel, boot, storage and bootstrap facts: everything about the
-/// device that sysctl and the filesystem answer. Battery and lock state need
-/// the UIKit/SpringBoard bridge and are added by IcliKit's
-/// `collectDeviceSnapshot()`.
 public func deviceSnapshot() throws -> [String: Any] {
-    let root = JailbreakRoot.current
+    let root = JailbreakRoot.current, info = ProcessInfo.processInfo, v = info.operatingSystemVersion
     var uts = utsname()
     uname(&uts)
-    let machine = cStringField(&uts.machine)
-    let release = cStringField(&uts.release)
-    let sysname = cStringField(&uts.sysname)
-
-    let info = ProcessInfo.processInfo
-    let version = info.operatingSystemVersion
-    let disk = try rootVolumeUsage()
-
-    let boot = (try? decodeBridgeJSON(takeCString(icli_boot_info_json()), "boot info")) ?? [:]
+    let disk = try URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])
+    let boot = (try? sysJSON(icli_boot_info_json(), "boot info")) ?? [:]
     return [
-        "model": machine,
-        "sysname": sysname,
-        "kernel": release,
-        "boot_time": boot["boot_time"] ?? 0,
-        "boot_session_uuid": boot["boot_session_uuid"] ?? "",
+        "model": cStr(&uts.machine), "sysname": cStr(&uts.sysname), "kernel": cStr(&uts.release),
+        "boot_time": boot["boot_time"] ?? 0, "boot_session_uuid": boot["boot_session_uuid"] ?? "",
         "uptime_seconds": boot["uptime_seconds"] ?? 0,
-        "ios_version": "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)",
-        "host": info.hostName,
-        "memory_bytes": info.physicalMemory,
-        "processor_count": info.processorCount,
-        "storage": disk,
+        "ios_version": "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
+        "host": info.hostName, "memory_bytes": info.physicalMemory, "processor_count": info.processorCount,
+        "storage": ["total_bytes": disk.volumeTotalCapacity ?? 0, "available_bytes": disk.volumeAvailableCapacity ?? 0],
         "jailbreak": [
             "layout": root.layout.map { $0.rawValue as Any } ?? NSNull(),
             "jbroot": root.layout == nil ? NSNull() : root.jbroot as Any,
@@ -39,18 +23,6 @@ public func deviceSnapshot() throws -> [String: Any] {
     ]
 }
 
-private func rootVolumeUsage() throws -> [String: Any] {
-    let values = try URL(fileURLWithPath: "/").resourceValues(forKeys: [
-        .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
-    ])
-    return [
-        "total_bytes": values.volumeTotalCapacity ?? 0,
-        "available_bytes": values.volumeAvailableCapacity ?? 0,
-    ]
-}
-
-private func cStringField(_ value: inout some Any) -> String {
-    withUnsafeBytes(of: &value) { raw in
-        String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
-    }
+private func cStr(_ v: inout some Any) -> String {
+    withUnsafeBytes(of: &v) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
 }

@@ -1,121 +1,64 @@
 import Foundation
 import SQLite3
 
-/// Reads the protected Keychain database's index metadata without asking
-/// Security.framework to decrypt an item. The caller needs filesystem access
-/// to the database; this does not grant access to an item's value.
 public func listKeychainDatabaseMetadata(className: String? = nil) throws -> [String: Any] {
-    let tables: [(name: String, className: String, columns: String)] = [
-        ("genp", "generic_password", "rowid, acct, svce, agrp, labl, cdat, mdat, pdmn, length(data)"),
-        ("inet", "internet_password", "rowid, acct, agrp, labl, cdat, mdat, pdmn, length(data), srvr, ptcl, port, path"),
-        ("cert", "certificate", "rowid, agrp, labl, cdat, mdat, pdmn, length(data)"),
-        ("keys", "key", "rowid, agrp, labl, cdat, mdat, pdmn, length(data)"),
+    enum Kind { case text, nonNullInt, int }
+    let common: [(String, String, Kind)] = [
+        ("agrp", "group", .text), ("labl", "label", .text), ("cdat", "createdStr", .text),
+        ("mdat", "modifiedStr", .text), ("pdmn", "protection", .text), ("length(data)", "valueSize", .nonNullInt),
     ]
-    let selected = tables.filter {
-        className == nil || className == $0.name || className == $0.className ||
-            (className == "generic" && $0.name == "genp") ||
-            (className == "internet" && $0.name == "inet")
-    }
-    guard !selected.isEmpty else {
-        throw IcliError.failed("unknown keychain database class: \(className ?? "")")
-    }
-
-    // An iOS process sees the real filesystem here, including on RootHide.
-    // RootHide's /rootfs prefix is for its bootstrap shell and external tools.
-    let path = "/var/Keychains/keychain-2.db"
-    var database: OpaquePointer?
-    let openStatus = sqlite3_open_v2(path, &database, SQLITE_OPEN_READONLY, nil)
-    guard openStatus == SQLITE_OK, let database else {
-        let message = database.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite status \(openStatus)"
-        if let database {
-            sqlite3_close(database)
-        }
+    let tables: [(name: String, className: String, alias: String?, cols: [(String, String, Kind)])] = [
+        ("genp", "generic_password", "generic", [("acct", "account", .text), ("svce", "service", .text)] + common),
+        ("inet", "internet_password", "internet", [("acct", "account", .text)] + common + [
+            ("srvr", "server", .text), ("ptcl", "protocol", .text), ("port", "port", .int), ("path", "path", .text),
+        ]),
+        ("cert", "certificate", nil, common), ("keys", "key", nil, common),
+    ]
+    let selected = tables.filter { className == nil || className == $0.name || className == $0.className || className == $0.alias }
+    try ensure(!selected.isEmpty, "unknown keychain database class: \(className ?? "")")
+    // iOS processes read the real filesystem directly, even on RootHide (no /rootfs prefix).
+    var db: OpaquePointer?
+    let openStatus = sqlite3_open_v2("/var/Keychains/keychain-2.db", &db, SQLITE_OPEN_READONLY, nil)
+    defer { sqlite3_close(db) } // sqlite3_close(NULL) is a no-op.
+    guard openStatus == SQLITE_OK, let database = db else {
+        let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite status \(openStatus)"
         throw IcliError.failed("cannot read keychain database: \(message)")
     }
-    defer { sqlite3_close(database) }
-
-    var items: [[String: Any]] = []
-    var counts: [String: Int] = [:]
+    var items: [[String: Any]] = [], counts: [String: Int] = [:]
     for table in selected {
-        // Table and column names are fixed above; no request text enters SQL.
-        let sql = "SELECT \(table.columns) FROM \(table.name)"
+        let sql = "SELECT " + (["rowid"] + table.cols.map(\.0)).joined(separator: ", ") + " FROM \(table.name)"
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement
-        else {
-            let message = String(cString: sqlite3_errmsg(database))
-            if let statement {
-                sqlite3_finalize(statement)
-            }
-            throw IcliError.failed("cannot query keychain \(table.name): \(message)")
+        defer { sqlite3_finalize(statement) } // sqlite3_finalize(NULL) is a no-op.
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let stmt = statement else {
+            throw IcliError.failed("cannot query keychain \(table.name): \(String(cString: sqlite3_errmsg(database)))")
         }
-        defer { sqlite3_finalize(statement) }
-
         var count = 0
         while true {
-            let step = sqlite3_step(statement)
-            if step == SQLITE_DONE {
-                break
-            }
+            let step = sqlite3_step(stmt); if step == SQLITE_DONE { break }
             guard step == SQLITE_ROW else {
                 throw IcliError.failed("cannot read keychain \(table.name): \(String(cString: sqlite3_errmsg(database)))")
             }
-            var column: Int32 = 0
             var item: [String: Any] = [
-                "class": table.className,
-                "table": table.name,
-                "source": "database",
-                "valueEncoding": "protected",
-                "protectedMetadata": true,
-                "rowid": sqlite3_column_int64(statement, column),
+                "class": table.className, "table": table.name, "source": "database",
+                "valueEncoding": "protected", "protectedMetadata": true, "rowid": sqlite3_column_int64(stmt, 0),
             ]
-            column += 1
-            if table.name == "genp" || table.name == "inet" {
-                putText("account", from: statement, at: &column, into: &item)
-                if table.name == "genp" {
-                    putText("service", from: statement, at: &column, into: &item)
+            for (offset, (_, key, kind)) in table.cols.enumerated() {
+                let i = Int32(offset + 1), type = sqlite3_column_type(stmt, i)
+                switch kind {
+                case .text where type == SQLITE_TEXT:
+                    // Never decode BLOB attribute columns; they may be encrypted.
+                    if let bytes = sqlite3_column_text(stmt, i) {
+                        let value = String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(stmt, i))), as: UTF8.self)
+                        if !value.isEmpty { item[key] = value }
+                    }
+                case .nonNullInt where type != SQLITE_NULL: item[key] = sqlite3_column_int64(stmt, i)
+                case .int where type == SQLITE_INTEGER: item[key] = sqlite3_column_int64(stmt, i)
+                default: break
                 }
             }
-            putText("group", from: statement, at: &column, into: &item)
-            putText("label", from: statement, at: &column, into: &item)
-            putText("createdStr", from: statement, at: &column, into: &item)
-            putText("modifiedStr", from: statement, at: &column, into: &item)
-            putText("protection", from: statement, at: &column, into: &item)
-            if sqlite3_column_type(statement, column) != SQLITE_NULL {
-                item["valueSize"] = sqlite3_column_int64(statement, column)
-            }
-            column += 1
-            if table.name == "inet" {
-                putText("server", from: statement, at: &column, into: &item)
-                putText("protocol", from: statement, at: &column, into: &item)
-                if sqlite3_column_type(statement, column) == SQLITE_INTEGER {
-                    item["port"] = sqlite3_column_int64(statement, column)
-                }
-                column += 1
-                putText("path", from: statement, at: &column, into: &item)
-            }
-            items.append(item)
-            count += 1
+            items.append(item); count += 1
         }
         counts[table.name] = count
     }
     return ["items": items, "count": items.count, "counts": counts, "source": "database"]
-}
-
-private func putText(
-    _ key: String,
-    from statement: OpaquePointer,
-    at column: inout Int32,
-    into item: inout [String: Any],
-) {
-    defer { column += 1 }
-    // A BLOB in an attribute column may itself be encrypted. Never decode it
-    // as UTF-8 or include its bytes in the metadata response.
-    guard sqlite3_column_type(statement, column) == SQLITE_TEXT,
-          let bytes = sqlite3_column_text(statement, column) else { return }
-    let length = Int(sqlite3_column_bytes(statement, column))
-    let value = String(decoding: UnsafeBufferPointer(start: bytes, count: length), as: UTF8.self)
-    if !value.isEmpty {
-        item[key] = value
-    }
 }

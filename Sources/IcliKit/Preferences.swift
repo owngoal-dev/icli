@@ -3,13 +3,9 @@ import Darwin
 import Foundation
 import IcliSystem
 
-/// Whose preferences a prefs call reads or writes. `mobile` is the user the
-/// device's apps and settings run as, and is the default even under sudo.
 public enum PreferenceUser: String, CaseIterable {
     case mobile, root, current, any
-
-    /// The CFPreferences user name. A named user that is the caller itself is
-    /// passed as the current user, which cfprefsd serves without a lookup.
+    // Pass kCFPreferencesCurrentUser when targeting self so cfprefsd skips a user lookup.
     var cfUser: CFString {
         switch self {
         case .mobile: geteuid() == 501 ? kCFPreferencesCurrentUser : "mobile" as CFString
@@ -20,59 +16,28 @@ public enum PreferenceUser: String, CaseIterable {
     }
 }
 
-/// A typed preference value, as `defaults write` takes it.
 public enum PreferenceValue {
-    case string(String)
-    case int(Int64)
-    case float(Double)
-    case bool(Bool)
-    case date(Date)
-    case data(Data)
-    /// An array or dictionary of property-list values.
-    case plist(Any)
-
+    case string(String), int(Int64), float(Double), bool(Bool), date(Date), data(Data), plist(Any)
     public static let typeNames = ["string", "int", "float", "bool", "date", "data", "json"]
 
-    /// Parses command-line text: `data` is Base64, `date` is ISO-8601 or
-    /// seconds since 1970, `json` is a JSON array or object.
     public init(text: String, type: String) throws {
+        func req<T>(_ value: T?, _ message: @autoclosure () -> String) throws -> T { if let value { return value }; throw IcliError.failed(message()) }
         switch type {
         case "string": self = .string(text)
-        case "int":
-            guard let value = Int64(text) else { throw IcliError.failed("not an integer: \(text)") }
-            self = .int(value)
-        case "float":
-            guard let value = Double(text), value.isFinite else {
-                throw IcliError.failed("not a finite number: \(text)")
-            }
-            self = .float(value)
-        case "bool":
-            switch text.lowercased() {
-            case "true", "yes", "1": self = .bool(true)
-            case "false", "no", "0": self = .bool(false)
-            default: throw IcliError.failed("not a boolean (true/false, yes/no, 1/0): \(text)")
-            }
+        case "int": self = .int(try req(Int64(text), "not an integer: \(text)"))
+        case "float": self = .float(try req(Double(text).flatMap { $0.isFinite ? $0 : nil }, "not a finite number: \(text)"))
+        case "bool": self = .bool(try req(["true": true, "yes": true, "1": true, "false": false, "no": false, "0": false][text.lowercased()], "not a boolean (true/false, yes/no, 1/0): \(text)"))
         case "date":
-            if let seconds = Double(text), seconds.isFinite {
-                self = .date(Date(timeIntervalSince1970: seconds))
-            } else if let date = parseISO8601(text) {
-                self = .date(date)
-            } else {
-                throw IcliError.failed("not an ISO-8601 date or epoch seconds: \(text)")
-            }
-        case "data":
-            guard let data = Data(base64Encoded: text) else { throw IcliError.failed("data must be Base64") }
-            self = .data(data)
+            let date = Double(text).flatMap { $0.isFinite ? Date(timeIntervalSince1970: $0) : nil }
+                ?? isoFormatter().date(from: text) ?? isoFormatter(fractional: true).date(from: text)
+            self = .date(try req(date, "not an ISO-8601 date or epoch seconds: \(text)"))
+        case "data": self = .data(try req(Data(base64Encoded: text), "data must be Base64"))
         case "json":
             guard let value = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
-                  value is [Any] || value is [String: Any],
-                  PropertyListSerialization.propertyList(value, isValidFor: .binary)
-            else {
-                throw IcliError.failed("json must be an array or object without nulls")
-            }
+                  value is [Any] || value is [String: Any], PropertyListSerialization.propertyList(value, isValidFor: .binary)
+            else { throw IcliError.failed("json must be an array or object without nulls") }
             self = .plist(value)
-        default:
-            throw IcliError.failed("type must be one of \(PreferenceValue.typeNames.joined(separator: ", "))")
+        default: throw IcliError.failed("type must be one of \(Self.typeNames.joined(separator: ", "))")
         }
     }
 
@@ -89,146 +54,86 @@ public enum PreferenceValue {
     }
 }
 
-/// One key, or with no key the whole domain as `{key: {value, type}}`, for a
-/// domain name or an absolute path to a .plist file.
 public func readPreference(domain: String, key: String?, user: PreferenceUser = .mobile) throws -> [String: Any] {
     let domain = try checkedDomain(domain)
-    var result: [String: Any] = ["domain": domain, "user": user.rawValue]
     if let key {
-        let value = CFPreferencesCopyValue(key as CFString, domain as CFString, user.cfUser, kCFPreferencesAnyHost)
-        result["key"] = key
-        result["exists"] = value != nil
-        let typed = value.map(describePreference) ?? ["value": NSNull(), "type": "null"]
-        result.merge(typed) { $1 }
+        let value = copyPref(domain, key, user)
+        var result: [String: Any] = ["domain": domain, "user": user.rawValue, "key": key, "exists": value != nil]
+        result.merge(value.map(describePreference) ?? ["value": NSNull(), "type": "null"]) { $1 }
         return result
     }
-    var values: [String: Any] = [:]
-    if let keys = CFPreferencesCopyKeyList(domain as CFString, user.cfUser, kCFPreferencesAnyHost),
-       let all = CFPreferencesCopyMultiple(keys, domain as CFString, user.cfUser, kCFPreferencesAnyHost) as? [String: Any]
-    {
-        values = all.mapValues { describePreference($0 as CFPropertyList) }
-    }
-    result["values"] = values
-    result["count"] = values.count
-    return result
+    let all = CFPreferencesCopyKeyList(domain as CFString, user.cfUser, kCFPreferencesAnyHost)
+        .flatMap { CFPreferencesCopyMultiple($0, domain as CFString, user.cfUser, kCFPreferencesAnyHost) as? [String: Any] } ?? [:]
+    let values = all.mapValues { describePreference($0 as CFPropertyList) }
+    return ["domain": domain, "user": user.rawValue, "values": values, "count": values.count]
 }
 
-/// Writes through cfprefsd, synchronizes, and returns the value read back.
 public func writePreference(
-    domain: String,
-    key: String,
-    value: PreferenceValue,
-    user: PreferenceUser = .mobile,
-    notify: String? = nil,
-) throws -> [String: Any] {
-    let domain = try checkedDomain(domain)
-    try checkedKey(key)
-    // .plist can come from a host's own decoded JSON, not only init(text:type:).
-    guard PropertyListSerialization.propertyList(value.propertyList, isValidFor: .binary) else {
-        throw IcliError.failed("\(key) is not a property-list value (no nulls; dictionary keys must be strings)")
+    domain: String, key: String, value: PreferenceValue, user: PreferenceUser = .mobile, notify: String? = nil) throws -> [String: Any] {
+    try mutatePref(domain, key, user, notify) { domain in
+        let plist = value.propertyList // .plist can come from a host's decoded JSON, not only init(text:type:).
+        try ensure(PropertyListSerialization.propertyList(plist, isValidFor: .binary),
+                   "\(key) is not a property-list value (no nulls; dictionary keys must be strings)")
+        try setPref(domain, key, plist, user)
+        guard let stored = copyPref(domain, key, user), CFEqual(stored, plist) else {
+            throw IcliError.unavailable("cfprefsd did not store \(key) in \(domain) for user \(user.rawValue).")
+        }
+        return try readPreference(domain: domain, key: key, user: user)
     }
-    CFPreferencesSetValue(key as CFString, value.propertyList, domain as CFString, user.cfUser, kCFPreferencesAnyHost)
-    try synchronize(domain, user)
-    guard let stored = CFPreferencesCopyValue(key as CFString, domain as CFString, user.cfUser, kCFPreferencesAnyHost),
-          CFEqual(stored, value.propertyList)
-    else {
-        throw IcliError.unavailable("cfprefsd did not store \(key) in \(domain) for user \(user.rawValue).")
-    }
-    postNotification(notify)
-    var result = try readPreference(domain: domain, key: key, user: user)
-    if let notify {
-        result["notified"] = notify
-    }
-    return result
 }
-
-/// Removes one key and confirms it is gone. `removed` is false when the key
-/// was not set.
 public func deletePreference(
-    domain: String,
-    key: String,
-    user: PreferenceUser = .mobile,
-    notify: String? = nil,
+    domain: String, key: String, user: PreferenceUser = .mobile, notify: String? = nil) throws -> [String: Any] {
+    try mutatePref(domain, key, user, notify) { domain in
+        let existed = copyPref(domain, key, user) != nil
+        try setPref(domain, key, nil, user)
+        guard copyPref(domain, key, user) == nil else {
+            throw IcliError.unavailable("cfprefsd did not remove \(key) from \(domain) for user \(user.rawValue).")
+        }
+        return ["domain": domain, "key": key, "user": user.rawValue, "removed": existed, "exists": false]
+    }
+}
+
+private func mutatePref(
+    _ domain: String, _ key: String, _ user: PreferenceUser, _ notify: String?, _ body: (String) throws -> [String: Any]
 ) throws -> [String: Any] {
     let domain = try checkedDomain(domain)
-    try checkedKey(key)
-    let existed = CFPreferencesCopyValue(key as CFString, domain as CFString, user.cfUser, kCFPreferencesAnyHost) != nil
-    CFPreferencesSetValue(key as CFString, nil, domain as CFString, user.cfUser, kCFPreferencesAnyHost)
-    try synchronize(domain, user)
-    guard CFPreferencesCopyValue(key as CFString, domain as CFString, user.cfUser, kCFPreferencesAnyHost) == nil else {
-        throw IcliError.unavailable("cfprefsd did not remove \(key) from \(domain) for user \(user.rawValue).")
-    }
-    postNotification(notify)
-    var result: [String: Any] = [
-        "domain": domain,
-        "key": key,
-        "user": user.rawValue,
-        "removed": existed,
-        "exists": false,
-    ]
+    try ensure(!key.isEmpty && !key.contains("\0"), "key must not be empty")
+    var result = try body(domain)
     if let notify {
+        if !notify.isEmpty { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(notify as CFString), nil, nil, true) }
         result["notified"] = notify
     }
     return result
 }
 
+private func copyPref(_ d: String, _ k: String, _ u: PreferenceUser) -> CFPropertyList? { CFPreferencesCopyValue(k as CFString, d as CFString, u.cfUser, kCFPreferencesAnyHost) }
+private func setPref(_ d: String, _ k: String, _ v: CFPropertyList?, _ u: PreferenceUser) throws {
+    CFPreferencesSetValue(k as CFString, v, d as CFString, u.cfUser, kCFPreferencesAnyHost)
+    guard CFPreferencesSynchronize(d as CFString, u.cfUser, kCFPreferencesAnyHost) else { throw IcliError.unavailable("cfprefsd refused to synchronize \(d) for user \(u.rawValue).") }
+}
 private func checkedDomain(_ domain: String) throws -> String {
-    guard !domain.isEmpty, !domain.contains("\0") else { throw IcliError.failed("domain must not be empty") }
-    guard domain.hasPrefix("/") else { return domain }
-    guard domain.hasSuffix(".plist") else {
-        throw IcliError.failed("a path domain must be an absolute path ending in .plist")
-    }
+    try ensure(!domain.isEmpty && !domain.contains("\0"), "domain must not be empty")
+    try ensure(!domain.hasPrefix("/") || domain.hasSuffix(".plist"), "a path domain must be an absolute path ending in .plist")
     return domain
 }
-
-private func checkedKey(_ key: String) throws {
-    guard !key.isEmpty, !key.contains("\0") else { throw IcliError.failed("key must not be empty") }
+private func isoFormatter(fractional: Bool = false) -> ISO8601DateFormatter {
+    let f = ISO8601DateFormatter(); if fractional { f.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }; return f
 }
+private func formatDate(_ date: Date) -> String { isoFormatter(fractional: date.timeIntervalSince1970.rounded() != date.timeIntervalSince1970).string(from: date) }
 
-private func synchronize(_ domain: String, _ user: PreferenceUser) throws {
-    guard CFPreferencesSynchronize(domain as CFString, user.cfUser, kCFPreferencesAnyHost) else {
-        throw IcliError.unavailable("cfprefsd refused to synchronize \(domain) for user \(user.rawValue).")
-    }
-}
-
-private func postNotification(_ name: String?) {
-    guard let name, !name.isEmpty else { return }
-    CFNotificationCenterPostNotification(
-        CFNotificationCenterGetDarwinNotifyCenter(),
-        CFNotificationName(name as CFString),
-        nil,
-        nil,
-        true,
-    )
-}
-
-private func parseISO8601(_ text: String) -> Date? {
-    let formatter = ISO8601DateFormatter()
-    if let date = formatter.date(from: text) {
-        return date
-    }
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter.date(from: text)
-}
-
-/// `{value, type}` with JSON-safe values: data as Base64, dates as ISO-8601,
-/// a NaN or infinite real as its description.
 private func describePreference(_ value: CFPropertyList) -> [String: Any] {
-    let type = CFGetTypeID(value)
-    switch type {
-    case CFBooleanGetTypeID(): return ["value": CFBooleanGetValue((value as! CFBoolean)), "type": "bool"]
-    case CFNumberGetTypeID():
-        let number = value as! NSNumber
-        return CFNumberIsFloatType((value as! CFNumber))
-            ? ["value": jsonSafe(number), "type": "float"]
-            : ["value": number.int64Value, "type": "int"]
-    case CFStringGetTypeID(): return ["value": value as! String, "type": "string"]
-    case CFDateGetTypeID(): return ["value": formatDate(value as! Date), "type": "date"]
-    case CFDataGetTypeID(): return ["value": (value as! Data).base64EncodedString(), "type": "data"]
-    case CFArrayGetTypeID(): return ["value": jsonValue(value), "type": "array"]
-    case CFDictionaryGetTypeID(): return ["value": jsonValue(value), "type": "dictionary"]
-    default: return ["value": String(describing: value), "type": "unknown"]
+    let (encoded, kind): (Any, String)
+    switch CFGetTypeID(value) {
+    case CFBooleanGetTypeID(): (encoded, kind) = (CFBooleanGetValue((value as! CFBoolean)), "bool")
+    case CFNumberGetTypeID(): let n = value as! NSNumber; (encoded, kind) = CFNumberIsFloatType((value as! CFNumber)) ? (jsonSafe(n), "float") : (n.int64Value, "int")
+    case CFStringGetTypeID(): (encoded, kind) = (value as! String, "string")
+    case CFDateGetTypeID(): (encoded, kind) = (formatDate(value as! Date), "date")
+    case CFDataGetTypeID(): (encoded, kind) = ((value as! Data).base64EncodedString(), "data")
+    case CFArrayGetTypeID(): (encoded, kind) = (jsonValue(value), "array")
+    case CFDictionaryGetTypeID(): (encoded, kind) = (jsonValue(value), "dictionary")
+    default: (encoded, kind) = (String(describing: value), "unknown")
     }
+    return ["value": encoded, "type": kind]
 }
 
 private func jsonValue(_ value: Any) -> Any {
@@ -239,12 +144,4 @@ private func jsonValue(_ value: Any) -> Any {
     case let array as [Any]: array.map(jsonValue)
     default: jsonSafe(value)
     }
-}
-
-private func formatDate(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    if date.timeIntervalSince1970.rounded() != date.timeIntervalSince1970 {
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    }
-    return formatter.string(from: date)
 }

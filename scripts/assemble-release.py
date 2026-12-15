@@ -1,91 +1,54 @@
 #!/usr/bin/env python3
-"""Archive a release and write the acceptance report from the recorded evidence.
-
-Everything in the report comes from `.build/acceptance-release.json` (a full
-`scripts/acceptance.py` run) and `.build/package-verification.json`. Failed
-cases and untested commands stay visible; the script exits nonzero when any exist.
-"""
-import hashlib
-import json
+"""Archive a release and write the acceptance report from recorded evidence."""
+import hashlib, json, shutil
 from pathlib import Path
-import shutil
 
-root = Path(__file__).resolve().parents[1]
-build = root / '.build'
-tests = json.loads((build / 'acceptance-release.json').read_text())
-packages = json.loads((build / 'package-verification.json').read_text())
-consumer = json.loads((build / 'package-consumer-verification.json').read_text())
-assert consumer['version'] == tests['version'], 'consumer and acceptance versions differ'
-assert consumer['manifest_sha256'] == hashlib.sha256((root / 'Package.swift').read_bytes()).hexdigest(), 'package manifest changed after consumer verification'
-assert consumer['device_result']['installed_version'] == tests['version'], 'consumer device smoke test missing or stale'
-for path, digest in consumer['source_sha256'].items():
-    assert hashlib.sha256((root / path).read_bytes()).hexdigest() == digest, 'source changed after consumer verification: ' + path
-assert tests['version'] == packages['version'], 'acceptance and package reports describe different versions'
-assert tests['binary_sha256'] == packages['binary_sha256'], 'acceptance and package reports describe different binaries'
-assert tests['full_run'], 'acceptance-release.json must come from a full run with --group all, without --case or --skip-reboot'
-assert tests['completed_run'] and [case['name'] for case in tests['cases']] == tests['planned_cases'], 'acceptance run did not finish every planned case'
-assert hashlib.sha256((root / 'scripts/acceptance.py').read_bytes()).hexdigest() == tests['runner_sha256'], 'acceptance runner changed after the test run'
-assert hashlib.sha256((build / 'icli').read_bytes()).hexdigest() == tests['binary_sha256'], '.build/icli changed after the acceptance run'
-assert packages['forbidden_process_imports'] == [], 'package verification must check process-launch imports'
-for package in packages['packages']:
-    assert hashlib.sha256((build / package['file']).read_bytes()).hexdigest() == package['sha256'], 'package changed after verification: ' + package['file']
-
-cases = tests['cases']
-passed = {case['name']: case['passed'] for case in cases}
-failed = [case for case in cases if not case['passed']]
-covered = {}
-for case in cases:
-    for trace in case['trace']:
-        arguments = trace.get('cli_arguments', [])
-        for command in tests['command_inventory']:
-            words = command.split()
-            if arguments[:len(words)] == words:
-                covered.setdefault(command, set()).add(case['name'])
-untested = sorted(set(tests['command_inventory']) - covered.keys())
-
-release = build / 'release' / tests['version']
-release.mkdir(parents=True, exist_ok=True)
-for source, destination in [
-    (build / 'icli', release / 'icli'),
-    (build / 'icli-tvos', release / 'tvos/icli-tvos'),
-    (build / 'acceptance-release.json', release / 'acceptance.json'),
-    (build / 'package-verification.json', release / 'package-verification.json'),
-    (build / 'package-consumer-verification.json', release / 'package-consumer-verification.json'),
-    (build / 'testhost.jpg', release / 'testhost.jpg'),
-    (root / 'README.md', release / 'README.md'),
-    (root / 'LICENSE', release / 'LICENSE'),
-    (root / 'docs/swift-package.md', release / 'docs/swift-package.md'),
-    (root / 'docs/entitlements.md', release / 'docs/entitlements.md'),
-    (root / 'Resources/icli.entitlements', release / 'Resources/icli.entitlements'),
-    (root / 'THIRD_PARTY_NOTICES.md', release / 'THIRD_PARTY_NOTICES.md'),
-    (build / 'icli-testhost_1.0_iphoneos-arm64.deb', release / 'test-fixtures/icli-testhost_1.0_iphoneos-arm64.deb'),
-    (build / 'install-fixtures/icli-install-fixture.ipa', release / 'test-fixtures/icli-install-fixture.ipa'),
-    (build / 'install-fixtures/icli-install-fixture.deb', release / 'test-fixtures/icli-install-fixture.deb'),
-]:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
-shutil.copytree(root / 'Resources/Licenses', release / 'Resources/Licenses', dirs_exist_ok=True)
-for folder in ['install', 'platforms', 'usage', 'development']:
-    shutil.copytree(root / 'docs' / folder, release / 'docs' / folder, dirs_exist_ok=True)
-for package in packages['packages']:
-    folder = {'rootless': release, 'roothide': release / 'experimental-roothide', 'tvos': release / 'tvos'}[package['layout']]
-    folder.mkdir(exist_ok=True)
-    shutil.copy2(build / package['file'], folder / package['file'])
-
+root = Path(__file__).resolve().parents[1]; build = root / '.build'
+sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+tests, packages, consumer = (json.loads((build / f'{n}.json').read_text()) for n in ('acceptance-release', 'package-verification', 'package-consumer-verification'))
+for ok, msg in (
+    (consumer['version'] == tests['version'], 'consumer and acceptance versions differ'),
+    (consumer['manifest_sha256'] == sha(root / 'Package.swift'), 'package manifest changed after consumer verification'),
+    (consumer['device_result']['installed_version'] == tests['version'], 'consumer device smoke test missing or stale'),
+    (tests['version'] == packages['version'], 'acceptance and package reports describe different versions'),
+    (tests['binary_sha256'] == packages['binary_sha256'], 'acceptance and package reports describe different binaries'),
+    (tests['full_run'], 'acceptance-release.json must come from a full run with --group all, without --case or --skip-reboot'),
+    (tests['completed_run'] and [c['name'] for c in tests['cases']] == tests['planned_cases'], 'acceptance run did not finish every planned case'),
+    (sha(root / 'scripts/acceptance.py') == tests['runner_sha256'], 'acceptance runner changed after the test run'),
+    (sha(build / 'icli') == tests['binary_sha256'], '.build/icli changed after the acceptance run'),
+    (packages['forbidden_process_imports'] == [], 'package verification must check process-launch imports'),
+): assert ok, msg
+for path, digest in consumer['source_sha256'].items(): assert sha(root / path) == digest, 'source changed after consumer verification: ' + path
+for pkg in packages['packages']: assert sha(build / pkg['file']) == pkg['sha256'], 'package changed after verification: ' + pkg['file']
+cases, inventory = tests['cases'], tests['command_inventory']
+passed, failed, covered = {c['name']: c['passed'] for c in cases}, [c for c in cases if not c['passed']], {}
+for c in cases:
+    for t in c['trace']:
+        for cmd in inventory:
+            if t.get('cli_arguments', [])[:len(w := cmd.split())] == w: covered.setdefault(cmd, set()).add(c['name'])
+untested = sorted(set(inventory) - covered.keys())
+release = build / 'release' / tests['version']; release.mkdir(parents=True, exist_ok=True)
+copies = [(build / s, release / d) for s, d in (
+    ('icli', 'icli'), ('icli-tvos', 'tvos/icli-tvos'), ('acceptance-release.json', 'acceptance.json'),
+    ('package-verification.json', 'package-verification.json'), ('package-consumer-verification.json', 'package-consumer-verification.json'),
+    ('testhost.jpg', 'testhost.jpg'), ('icli-testhost_1.0_iphoneos-arm64.deb', 'test-fixtures/icli-testhost_1.0_iphoneos-arm64.deb'),
+    ('install-fixtures/icli-install-fixture.ipa', 'test-fixtures/icli-install-fixture.ipa'),
+    ('install-fixtures/icli-install-fixture.deb', 'test-fixtures/icli-install-fixture.deb'),
+)] + [(root / p, release / p) for p in ('README.md', 'LICENSE', 'docs/swift-package.md', 'docs/entitlements.md', 'Resources/icli.entitlements', 'THIRD_PARTY_NOTICES.md')]
+for src, dst in copies: dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src, dst)
+for rel in ('Resources/Licenses', 'docs/install', 'docs/platforms', 'docs/usage', 'docs/development'): shutil.copytree(root / rel, release / rel, dirs_exist_ok=True)
+for pkg in packages['packages']:
+    folder = {'rootless': release, 'roothide': release / 'experimental-roothide', 'tvos': release / 'tvos'}[pkg['layout']]
+    folder.mkdir(exist_ok=True); shutil.copy2(build / pkg['file'], folder / pkg['file'])
 device = tests['device']
 case_rows = [f"| `{c['name']}` | {'PASS' if c['passed'] else 'FAIL'} | {c['seconds']:.1f} | {c.get('error', '').replace('|', '/')[:160]} |" for c in cases]
-command_rows = []
-for command in tests['command_inventory']:
-    names = sorted(covered.get(command, []))
-    status = 'UNTESTED' if not names else ('PASS' if all(passed[n] for n in names) else 'FAIL')
-    command_rows.append(f"| `{command}` | {status} | " + ', '.join(f'`{n}`' for n in names) + ' |')
+command_rows = [f"| `{cmd}` | {'UNTESTED' if not (ns := sorted(covered.get(cmd, []))) else ('PASS' if all(passed[n] for n in ns) else 'FAIL')} | " + ', '.join(f'`{n}`' for n in ns) + ' |' for cmd in inventory]
 observations = [f"- `{c['name']}`: {o}" for c in cases for o in c.get('observations', [])]
 package_rows = [f"| {p['layout']} | `{p['file']}` | `{p['sha256']}` |" for p in packages['packages']]
-
 report = f"""# icli {tests['version']} rootless 验收
 
 本报告由 `scripts/assemble-release.py` 根据 `acceptance.json` 与 `package-verification.json` 生成，不含手工填写的结果。
-测试时间：{tests['tested_at']}。用例 {len(cases) - len(failed)}/{len(cases)} 通过；命令入口 {len(tests['command_inventory']) - len(untested)}/{len(tests['command_inventory'])} 被实际执行。
+测试时间：{tests['tested_at']}。用例 {len(cases) - len(failed)}/{len(cases)} 通过；命令入口 {len(inventory) - len(untested)}/{len(inventory)} 被实际执行。
 PASS 只表示所列用例在下述设备上通过，不代表其他 iOS 版本、参数组合或物理硬件已经认证。
 
 ## 交付与身份
@@ -143,14 +106,9 @@ python3 scripts/assemble-release.py
 
 先在设备上安装 `test-fixtures` 中的 TestHost DEB，并把 IPA/DEB 夹具上传到设备 `/tmp`。SSH 密码由 `ICLI_SSH_PASSWORD` 或 SSH key 提供，不写入报告。
 """
-(root / 'docs/rootless-acceptance.md').write_text(report)
-(release / 'ACCEPTANCE.md').write_text(report)
-(release / 'docs/rootless-acceptance.md').write_text(report)
-files = sorted(p for p in release.rglob('*') if p.is_file() and p.name != 'SHA256SUMS')
-(release / 'SHA256SUMS').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + str(p.relative_to(release)) + '\n' for p in files))
+for out in (root / 'docs/rootless-acceptance.md', release / 'ACCEPTANCE.md', release / 'docs/rootless-acceptance.md'): out.write_text(report)
+(release / 'SHA256SUMS').write_text(''.join(f'{sha(p)}  {p.relative_to(release)}\n' for p in sorted(release.rglob('*')) if p.is_file() and p.name != 'SHA256SUMS'))
 print(release)
-for case in failed:
-    print('FAIL', case['name'], case.get('error', ''))
-for command in untested:
-    print('UNTESTED', command)
+for c in failed: print('FAIL', c['name'], c.get('error', ''))
+for cmd in untested: print('UNTESTED', cmd)
 raise SystemExit(1 if failed or untested else 0)

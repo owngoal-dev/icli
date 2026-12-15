@@ -1,399 +1,237 @@
 #import "IcliSystemPrivate.h"
 #import "SystemJSON.h"
 #import "ForegroundUID.h"
-#import <Foundation/Foundation.h>
-#import <xpc/xpc.h>
 #import <dlfcn.h>
-#import <mach/mach.h>
 #import <errno.h>
-#import <string.h>
+#import <mach/mach.h>
+#import <xpc/xpc.h>
 
-// libxpc selects its launchctl client initialization path when this marker is
-// present in the main image, matching the system launchctl executable.
-__attribute__((used, section("__TEXT,__launchctl")))
-static const uint8_t launchctlImageMarker = 1;
+// Selects libxpc's launchctl client init path, matching /bin/launchctl.
+__attribute__((used, section("__TEXT,__launchctl"))) static const uint8_t launchctlImageMarker = 1;
 
-// launchd's bootstrap pipe protocol, as used by launchctl(1). iOS 15 and
-// later pass these flattened routine selectors directly to libxpc.
 enum {
-    RoutineKickstart = 702,
-    RoutinePrintService = 708,
-    RoutineLoad = 800,
-    RoutineUnload = 801,
-    RoutineEnable = 808,
-    RoutineDisable = 809,
-    RoutineKill = 812,
-    RoutineStart = 813,
-    RoutineStop = 814,
-    RoutineList = 815,
-    RoutineRemove = 816,
-    RoutineSetEnvironment = 819,
-    RoutineGetEnvironment = 820,
-    RoutinePrint = 828,
+    RKickstart = 702, RPrintService = 708, RLoad = 800, RUnload = 801, REnable = 808, RDisable = 809,
+    RKill = 812, RStart = 813, RStop = 814, RList = 815, RRemove = 816, RSetEnv = 819, RGetEnv = 820, RPrint = 828,
+    DomainSystem = 1, DomainUser = 2, DomainCaller = 7, LaunchdNoSuchService = 113,
 };
+static const vm_size_t kShmemSize = 0x100000;
 
 struct _os_alloc_once_s { long once; void *ptr; };
 extern struct _os_alloc_once_s _os_alloc_once_table[];
-struct xpc_global_data {
-    uint64_t a;
-    uint64_t xpc_flags;
-    mach_port_t task_bootstrap_port;
-    xpc_object_t xpc_bootstrap_pipe;
-};
-// The reply comes back retained, as launchctl's xpc_release of it shows. Left
-// as an implicitly __autoreleasing out parameter, ARC retains it once more and
-// it is never freed; a load reply carries the job's listening sockets, so the
-// ports stayed bound after bootout for as long as this process lived.
-extern int _xpc_pipe_interface_routine(
-    xpc_object_t pipe,
-    uint64_t routine,
-    xpc_object_t message,
-    xpc_object_t __strong *reply,
-    uint64_t flags
-);
+struct xpc_global_data { uint64_t a, xpc_flags; mach_port_t task_bootstrap_port; xpc_object_t xpc_bootstrap_pipe; };
+// Reply is returned retained; __strong avoids an extra ARC retain that leaks job listening sockets.
+extern int _xpc_pipe_interface_routine(xpc_object_t pipe, uint64_t routine, xpc_object_t msg, xpc_object_t __strong *reply, uint64_t flags);
 extern const char *xpc_strerror(int error);
 
-/// Job records carry whatever a plist or an XPC submission put in them, so
-/// strings are decoded leniently and a non-finite double becomes a string.
-static id objectFromXPC(xpc_object_t value) {
-    xpc_type_t type = xpc_get_type(value);
-    if (type == XPC_TYPE_STRING)
-        return icli_system_string(xpc_string_get_string_ptr(value), xpc_string_get_length(value));
-    if (type == XPC_TYPE_INT64) return @(xpc_int64_get_value(value));
-    if (type == XPC_TYPE_UINT64) return @(xpc_uint64_get_value(value));
-    if (type == XPC_TYPE_DOUBLE) return icli_system_double(xpc_double_get_value(value));
-    if (type == XPC_TYPE_BOOL) return @(xpc_bool_get_value(value));
-    if (type == XPC_TYPE_ARRAY) {
-        NSMutableArray *array = [NSMutableArray array];
-        xpc_array_apply(value, ^bool(size_t index, xpc_object_t item) {
-            [array addObject:objectFromXPC(item)];
-            return true;
-        });
-        return array;
+typedef struct { uint64_t type, handle; NSString *__unsafe_unretained name; } Domain;
+
+const char *icli_launchd_strerror(int error) { return xpc_strerror(error); }
+
+static id fromXPC(xpc_object_t v) {
+    xpc_type_t t = xpc_get_type(v);
+    if (t == XPC_TYPE_STRING) return icli_system_string(xpc_string_get_string_ptr(v), xpc_string_get_length(v));
+    if (t == XPC_TYPE_INT64) return @(xpc_int64_get_value(v));
+    if (t == XPC_TYPE_UINT64) return @(xpc_uint64_get_value(v));
+    if (t == XPC_TYPE_DOUBLE) return icli_system_double(xpc_double_get_value(v));
+    if (t == XPC_TYPE_BOOL) return @(xpc_bool_get_value(v));
+    if (t == XPC_TYPE_ARRAY) {
+        NSMutableArray *a = [NSMutableArray array];
+        xpc_array_apply(v, ^bool(size_t i, xpc_object_t x) { (void)i; [a addObject:fromXPC(x)]; return true; });
+        return a;
     }
-    if (type == XPC_TYPE_DICTIONARY) {
-        NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-        xpc_dictionary_apply(value, ^bool(const char *key, xpc_object_t item) {
-            dict[icli_system_string(key, SIZE_MAX)] = objectFromXPC(item);
-            return true;
-        });
-        return dict;
+    if (t == XPC_TYPE_DICTIONARY) {
+        NSMutableDictionary *d = [NSMutableDictionary dictionary];
+        xpc_dictionary_apply(v, ^bool(const char *k, xpc_object_t x) { d[icli_system_string(k, SIZE_MAX)] = fromXPC(x); return true; });
+        return d;
     }
-    return [NSString stringWithFormat:@"<%s>", xpc_type_get_name(type)];
+    return [NSString stringWithFormat:@"<%s>", xpc_type_get_name(t)];
 }
 
-/// The uid whose launchd domain holds the foreground user's jobs, or false
-/// when there is no such domain to ask. libxpc exports
-/// xpc_user_sessions_get_foreground_uid from iOS 16 on, with the user-session
-/// model that moved LaunchDaemons into the foreground user's domain; linked by
-/// name, an iOS 15 dyld refuses to start any binary that carries this file.
-/// On iOS 15 every daemon lives in the system domain alone.
-///
-/// tvOS exports the lookup but is single-user and never enables user sessions,
-/// so the lookup traps with _xpc_api_misuse ("must not be called if
-/// xpc_user_sessions_enabled() is false") rather than returning. Guard it with
-/// libxpc's own predicate (icli_foreground_uid) and fall back to the iOS 15
-/// behaviour there: the system domain alone, which is where a single-user
-/// system runs its daemons.
+// iOS 16+ symbol; resolve from libxpc and guard via icli_foreground_uid (tvOS traps when user sessions are off).
 static bool foregroundUID(uint64_t *uid) {
     static icli_foreground_uid_lookup lookup;
     static icli_user_sessions_enabled enabled;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        // libxpc's own, not the first image that exports the name
         void *xpc = dlopen("/usr/lib/system/libxpc.dylib", RTLD_LAZY | RTLD_NOLOAD);
-        if (xpc) {
-            lookup = dlsym(xpc, "xpc_user_sessions_get_foreground_uid");
-            enabled = dlsym(xpc, "xpc_user_sessions_enabled");
-        }
+        if (!xpc) return;
+        lookup = dlsym(xpc, "xpc_user_sessions_get_foreground_uid");
+        enabled = dlsym(xpc, "xpc_user_sessions_enabled");
     });
     return icli_foreground_uid(lookup, enabled, uid);
 }
 
-// Domain types: 1 = system, 2 = a user (handle = uid), 7 = resolved from the
-// caller, which is what launchctl load/unload send on iOS 15 and later.
-enum { DomainSystem = 1, DomainUser = 2, DomainCaller = 7 };
-// launchd's answer when the label has no service in the domain asked.
-enum { LaunchdNoSuchService = 113 };
-
-/// Returns 0 or an errno / launchd error code.
-static int launchdRoutine(
-    uint64_t routine,
-    uint64_t domain,
-    uint64_t handle,
-    xpc_object_t message,
-    xpc_object_t *reply
-) {
-    struct xpc_global_data *global = _os_alloc_once_table[1].ptr;
-    if (!global || !global->xpc_bootstrap_pipe) return ENXIO;
-    xpc_dictionary_set_uint64(message, "type", domain);
-    xpc_dictionary_set_uint64(message, "handle", handle);
-    xpc_object_t response = NULL;
-    int status = _xpc_pipe_interface_routine(global->xpc_bootstrap_pipe, routine, message, &response, 0);
-    if (status == 0 && response) status = (int)xpc_dictionary_get_int64(response, "error");
-    if (reply) *reply = response;
-    return status;
+static int serviceDomains(Domain d[2], bool userFirst) {
+    uint64_t uid = 0;
+    if (!foregroundUID(&uid)) { d[0] = (Domain){DomainSystem, 0, @"system"}; return 1; }
+    d[!userFirst] = (Domain){DomainUser, uid, @"user"};
+    d[userFirst] = (Domain){DomainSystem, 0, @"system"};
+    return 2;
 }
 
-const char *icli_launchd_strerror(int error) {
-    return xpc_strerror(error);
+static xpc_object_t xpcDict(const char *name) {
+    xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+    if (name) xpc_dictionary_set_string(m, "name", name);
+    return m;
 }
+
+static int launchdRoutine(uint64_t routine, uint64_t domain, uint64_t handle, xpc_object_t msg, xpc_object_t *reply) {
+    struct xpc_global_data *g = _os_alloc_once_table[1].ptr;
+    if (!g || !g->xpc_bootstrap_pipe) return ENXIO;
+    xpc_dictionary_set_uint64(msg, "type", domain);
+    xpc_dictionary_set_uint64(msg, "handle", handle);
+    xpc_object_t resp = NULL;
+    int st = _xpc_pipe_interface_routine(g->xpc_bootstrap_pipe, routine, msg, &resp, 0);
+    if (st == 0 && resp) st = (int)xpc_dictionary_get_int64(resp, "error");
+    if (reply) *reply = resp;
+    return st;
+}
+
+static int serviceCall(uint64_t routine, xpc_object_t msg, xpc_object_t (^make)(void), NSString **domain, xpc_object_t *reply) {
+    Domain d[2];
+    int n = serviceDomains(d, true), st = LaunchdNoSuchService;
+    for (int i = 0; i < n && st == LaunchdNoSuchService; i++) {
+        st = launchdRoutine(routine, d[i].type, d[i].handle, make ? make() : msg, reply);
+        *domain = d[i].name;
+    }
+    return st;
+}
+
+static int shmemCall(uint64_t routine, const char *label, NSString **domain, NSString **text) {
+    vm_address_t addr = 0;
+    if (vm_allocate(mach_task_self(), &addr, kShmemSize, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return -1;
+    bool perService = domain != NULL;
+    xpc_object_t reply = NULL;
+    xpc_object_t (^build)(void) = ^{
+        if (perService) memset((void *)addr, 0, kShmemSize);
+        xpc_object_t m = xpcDict(label);
+        xpc_dictionary_set_value(m, "shmem", xpc_shmem_create((void *)addr, kShmemSize));
+        if (!perService) xpc_dictionary_set_bool(m, "disabled", true);
+        return m;
+    };
+    int st = perService ? serviceCall(routine, NULL, build, domain, &reply) : launchdRoutine(routine, DomainSystem, 0, build(), &reply);
+    uint64_t n = st == 0 && reply ? xpc_dictionary_get_uint64(reply, "bytes-written") : 0;
+    *text = [[NSString alloc] initWithBytes:(void *)addr length:MIN(n, kShmemSize) encoding:NSUTF8StringEncoding] ?: @"";
+    vm_deallocate(mach_task_self(), addr, kShmemSize);
+    return st;
+}
+
+static NSMutableDictionary *statusDict(int st, NSDictionary *extra) {
+    NSMutableDictionary *d = [@{@"status": @(st), @"message": @(xpc_strerror(st))} mutableCopy];
+    if (extra) [d addEntriesFromDictionary:extra];
+    return d;
+}
+static char *statusJSON(int st, NSDictionary *extra) { return icli_system_json(statusDict(st, extra)); }
 
 static NSDictionary *errorsFromReply(xpc_object_t reply) {
-    NSMutableDictionary *errors = [NSMutableDictionary dictionary];
-    xpc_object_t table = reply ? xpc_dictionary_get_value(reply, "errors") : NULL;
-    if (table && xpc_get_type(table) == XPC_TYPE_DICTIONARY) {
-        xpc_dictionary_apply(table, ^bool(const char *key, xpc_object_t value) {
-            if (xpc_get_type(value) == XPC_TYPE_INT64) {
-                int code = (int)xpc_int64_get_value(value);
-                errors[icli_system_string(key, SIZE_MAX)] = @{
-                    @"code": @(code),
-                    @"message": icli_system_string(xpc_strerror(code), SIZE_MAX)
-                };
+    NSMutableDictionary *errs = [NSMutableDictionary dictionary];
+    xpc_object_t tbl = reply ? xpc_dictionary_get_value(reply, "errors") : NULL;
+    if (tbl && xpc_get_type(tbl) == XPC_TYPE_DICTIONARY) {
+        xpc_dictionary_apply(tbl, ^bool(const char *k, xpc_object_t v) {
+            if (xpc_get_type(v) == XPC_TYPE_INT64) {
+                int c = (int)xpc_int64_get_value(v);
+                errs[icli_system_string(k, SIZE_MAX)] = @{@"code": @(c), @"message": icli_system_string(xpc_strerror(c), SIZE_MAX)};
             }
             return true;
         });
     }
-    return errors;
+    return errs;
+}
+
+static char *batchJSON(uint64_t routine, uint64_t domain, const char *key, const char **items, int count, void (^cfg)(xpc_object_t)) {
+    xpc_object_t m = xpcDict(NULL), a = xpc_array_create(NULL, 0), reply = NULL;
+    for (int i = 0; i < count; i++) xpc_array_set_string(a, XPC_ARRAY_APPEND, items[i]);
+    xpc_dictionary_set_value(m, key, a);
+    if (cfg) cfg(m);
+    int st = launchdRoutine(routine, domain, 0, m, &reply);
+    return statusJSON(st, @{@"errors": errorsFromReply(reply)});
 }
 
 char *icli_launchd_load_json(const char **paths, int count, bool load, bool override) {
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_object_t array = xpc_array_create(NULL, 0);
-    for (int i = 0; i < count; i++) xpc_array_set_string(array, XPC_ARRAY_APPEND, paths[i]);
-    xpc_dictionary_set_value(message, "paths", array);
-    xpc_dictionary_set_bool(message, "legacy-load", true);
-    xpc_dictionary_set_bool(message, load ? "enable" : "disable", override);
-    if (!load) xpc_dictionary_set_bool(message, "no-einprogress", true);
-    xpc_object_t reply = NULL;
-    int status = launchdRoutine(load ? RoutineLoad : RoutineUnload, DomainCaller, 0, message, &reply);
-    return icli_system_json(@{
-        @"status": @(status),
-        @"message": @(xpc_strerror(status)),
-        @"errors": errorsFromReply(reply)
+    return batchJSON(load ? RLoad : RUnload, DomainCaller, "paths", paths, count, ^(xpc_object_t m) {
+        xpc_dictionary_set_bool(m, "legacy-load", true);
+        xpc_dictionary_set_bool(m, load ? "enable" : "disable", override);
+        if (!load) xpc_dictionary_set_bool(m, "no-einprogress", true);
     });
 }
-
 char *icli_launchd_enable_json(const char *label, bool enable) {
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_object_t names = xpc_array_create(NULL, 0);
-    xpc_array_set_string(names, XPC_ARRAY_APPEND, label);
-    xpc_dictionary_set_value(message, "names", names);
-    xpc_object_t reply = NULL;
-    int status = launchdRoutine(enable ? RoutineEnable : RoutineDisable, DomainSystem, 0, message, &reply);
-    return icli_system_json(@{
-        @"status": @(status),
-        @"message": @(xpc_strerror(status)),
-        @"errors": errorsFromReply(reply)
-    });
+    return batchJSON(enable ? REnable : RDisable, DomainSystem, "names", &label, 1, nil);
 }
 
-/// RoutineList in the system and foreground-user domains. With a label, each
-/// domain's record carries that one "service"; without, every "services" entry.
 static char *domainListJSON(const char *label) {
-    NSMutableDictionary *result = [NSMutableDictionary dictionary];
-    uint64_t domains[2][2] = {{DomainSystem, 0}, {DomainUser, 0}};
-    NSString *keys[2] = {@"system", @"user"};
-    int count = foregroundUID(&domains[1][1]) ? 2 : 1;
+    NSMutableDictionary *res = [NSMutableDictionary dictionary];
+    Domain d[2];
     const char *field = label ? "service" : "services";
-    for (int i = 0; i < count; i++) {
-        xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-        if (label) xpc_dictionary_set_string(message, "name", label);
+    for (int i = 0, n = serviceDomains(d, false); i < n; i++) {
         xpc_object_t reply = NULL;
-        int status = launchdRoutine(RoutineList, domains[i][0], domains[i][1], message, &reply);
-        xpc_object_t value = status == 0 && reply ? xpc_dictionary_get_value(reply, field) : NULL;
-        NSMutableDictionary *record = [@{@"status": @(status), @"message": @(xpc_strerror(status))} mutableCopy];
-        if (value && xpc_get_type(value) == XPC_TYPE_DICTIONARY) record[@(field)] = objectFromXPC(value);
-        result[keys[i]] = record;
+        int st = launchdRoutine(RList, d[i].type, d[i].handle, xpcDict(label), &reply);
+        xpc_object_t v = st == 0 && reply ? xpc_dictionary_get_value(reply, field) : NULL;
+        res[d[i].name] = statusDict(st, v && xpc_get_type(v) == XPC_TYPE_DICTIONARY ? @{@(field): fromXPC(v)} : nil);
     }
-    return icli_system_json(result);
+    return icli_system_json(res);
 }
+char *icli_launchd_service_json(const char *label) { return domainListJSON(label); }
+char *icli_launchd_services_json(void) { return domainListJSON(NULL); }
 
-/// launchd's view of one label: the system domain record and, because iOS 16
-/// and later run LaunchDaemons inside the foreground user's domain behind a
-/// system proxy, the user-domain record that carries the real pid. Either may
-/// be absent (status LaunchdNoSuchService); iOS 15 has no "user" record.
-char *icli_launchd_service_json(const char *label) {
-    return domainListJSON(label);
-}
-
-/// All services visible in the system and foreground-user domains. The raw
-/// records are retained so the Swift layer can merge proxy and process state.
-char *icli_launchd_services_json(void) {
-    return domainListJSON(NULL);
-}
-
-/// The system domain's disabled-service overrides: {label: true when disabled}.
 char *icli_launchd_disabled_json(void) {
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    vm_size_t size = 0x100000;
-    vm_address_t address = 0;
-    if (vm_allocate(mach_task_self(), &address, size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS)
-        return icli_system_json(@{@"status": @(ENOMEM)});
-    xpc_dictionary_set_value(message, "shmem", xpc_shmem_create((void *)address, size));
-    xpc_dictionary_set_bool(message, "disabled", true);
-    xpc_object_t reply = NULL;
-    int status = launchdRoutine(RoutinePrint, DomainSystem, 0, message, &reply);
+    NSString *text = nil;
+    int st = shmemCall(RPrint, NULL, NULL, &text);
+    if (st < 0) return icli_system_json(@{@"status": @(ENOMEM)});
     NSMutableDictionary *overrides = [NSMutableDictionary dictionary];
-    if (status == 0 && reply) {
-        uint64_t written = xpc_dictionary_get_uint64(reply, "bytes-written");
-        NSString *text = [[NSString alloc] initWithBytes:(void *)address
-                                                  length:MIN(written, size)
-                                                encoding:NSUTF8StringEncoding] ?: @"";
-        for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
-            NSArray *parts = [line componentsSeparatedByString:@"\" => "];
-            if (parts.count != 2) continue;
-            NSString *name =
-                [parts[0] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\t \""]];
-            NSString *state = [parts[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-            // iOS 16's launchd says disabled / enabled; iOS 15's said true / false.
-            overrides[name] = @([state isEqualToString:@"disabled"] || [state isEqualToString:@"true"]);
-        }
+    NSCharacterSet *trim = [NSCharacterSet characterSetWithCharactersInString:@"\t \""];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSArray *parts = [line componentsSeparatedByString:@"\" => "];
+        if (parts.count != 2) continue;
+        NSString *s = [parts[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        // iOS 16+ uses disabled/enabled; iOS 15 used true/false.
+        overrides[[parts[0] stringByTrimmingCharactersInSet:trim]] = @([s isEqualToString:@"disabled"] || [s isEqualToString:@"true"]);
     }
-    vm_deallocate(mach_task_self(), address, size);
-    return icli_system_json(@{@"status": @(status), @"message": @(xpc_strerror(status)), @"disabled": overrides});
+    return statusJSON(st, @{@"disabled": overrides});
 }
 
-/// The domains a service action tries, in order: the foreground user's first
-/// where it holds the real job, then the system's. Returns how many it filled.
-/// The names are string literals, which live as long as the image.
-static int serviceDomains(uint64_t domains[2][2], NSString *__unsafe_unretained names[2]) {
-    int count = 0;
-    uint64_t uid = 0;
-    if (foregroundUID(&uid)) {
-        domains[count][0] = DomainUser;
-        domains[count][1] = uid;
-        names[count++] = @"user";
-    }
-    domains[count][0] = DomainSystem;
-    domains[count][1] = 0;
-    names[count++] = @"system";
-    return count;
-}
-
-static int launchdServiceRoutine(uint64_t routine, xpc_object_t message, NSString **domainName, xpc_object_t *reply) {
-    uint64_t domains[2][2];
-    NSString *__unsafe_unretained domainNames[2];
-    int count = serviceDomains(domains, domainNames);
-    int status = LaunchdNoSuchService;
-    for (int i = 0; i < count && status == LaunchdNoSuchService; i++) {
-        status = launchdRoutine(routine, domains[i][0], domains[i][1], message, reply);
-        *domainName = domainNames[i];
-    }
-    return status;
-}
-
-static xpc_object_t serviceMessage(const char *label) {
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_string(message, "name", label);
-    return message;
-}
-
-static char *serviceActionJSON(uint64_t routine, xpc_object_t message) {
+static char *serviceActionJSON(uint64_t routine, xpc_object_t msg) {
     NSString *domain = nil;
-    int status = launchdServiceRoutine(routine, message, &domain, NULL);
-    return icli_system_json(@{@"status": @(status), @"message": @(xpc_strerror(status)), @"domain": domain});
+    int st = serviceCall(routine, msg, nil, &domain, NULL);
+    return statusJSON(st, @{@"domain": domain});
 }
+char *icli_launchd_start_json(const char *label) { return serviceActionJSON(RStart, xpcDict(label)); }
+char *icli_launchd_stop_json(const char *label) { return serviceActionJSON(RStop, xpcDict(label)); }
+char *icli_launchd_remove_json(const char *label) { return serviceActionJSON(RRemove, xpcDict(label)); }
+int icli_launchd_stop(const char *label) { return launchdRoutine(RStop, DomainSystem, 0, xpcDict(label), NULL); }
 
-char *icli_launchd_start_json(const char *label) {
-    return serviceActionJSON(RoutineStart, serviceMessage(label));
-}
-
-char *icli_launchd_stop_json(const char *label) {
-    return serviceActionJSON(RoutineStop, serviceMessage(label));
-}
-
-char *icli_launchd_remove_json(const char *label) {
-    return serviceActionJSON(RoutineRemove, serviceMessage(label));
-}
-
-// launchctl kickstart [-k]: launchd spawns the job now, and with "kill" it
-// first kills a running instance and waits for it to exit. The reply carries
-// the new instance's pid.
 char *icli_launchd_kickstart_json(const char *label, bool kill) {
-    xpc_object_t message = serviceMessage(label);
-    if (kill) xpc_dictionary_set_bool(message, "kill", true);
+    xpc_object_t m = xpcDict(label), reply = NULL;
+    if (kill) xpc_dictionary_set_bool(m, "kill", true);
     NSString *domain = nil;
-    xpc_object_t reply = NULL;
-    int status = launchdServiceRoutine(RoutineKickstart, message, &domain, &reply);
-    int64_t pid = (status == 0 || status == EALREADY) && reply ? xpc_dictionary_get_int64(reply, "pid") : 0;
-    return icli_system_json(@{
-        @"status": @(status),
-        @"message": @(xpc_strerror(status)),
-        @"domain": domain,
-        @"pid": @(pid)
-    });
+    int st = serviceCall(RKickstart, m, nil, &domain, &reply);
+    int64_t pid = (st == 0 || st == EALREADY) && reply ? xpc_dictionary_get_int64(reply, "pid") : 0;
+    return statusJSON(st, @{@"domain": domain, @"pid": @(pid)});
 }
 
 char *icli_launchd_kill_json(const char *label, int signal) {
-    xpc_object_t message = serviceMessage(label);
-    xpc_dictionary_set_int64(message, "signal", signal);
-    return serviceActionJSON(RoutineKill, message);
+    xpc_object_t m = xpcDict(label);
+    xpc_dictionary_set_int64(m, "signal", signal);
+    return serviceActionJSON(RKill, m);
 }
 
 char *icli_launchd_print_json(const char *label) {
-    vm_size_t size = 0x100000;
-    vm_address_t address = 0;
-    if (vm_allocate(mach_task_self(), &address, size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
-        return icli_system_json(@{@"status": @(ENOMEM), @"message": @(xpc_strerror(ENOMEM))});
-    }
-    uint64_t domains[2][2];
-    NSString *__unsafe_unretained domainNames[2];
-    int count = serviceDomains(domains, domainNames);
-    int status = LaunchdNoSuchService;
-    uint64_t written = 0;
-    NSString *domainName = @"system";
-    for (int i = 0; i < count && status == LaunchdNoSuchService; i++) {
-        memset((void *)address, 0, size);
-        xpc_object_t message = serviceMessage(label);
-        xpc_dictionary_set_value(message, "shmem", xpc_shmem_create((void *)address, size));
-        xpc_object_t reply = NULL;
-        status = launchdRoutine(RoutinePrintService, domains[i][0], domains[i][1], message, &reply);
-        written = status == 0 && reply ? xpc_dictionary_get_uint64(reply, "bytes-written") : 0;
-        domainName = domainNames[i];
-    }
-    NSString *text = [[NSString alloc] initWithBytes:(void *)address
-                                              length:MIN(written, size)
-                                            encoding:NSUTF8StringEncoding] ?: @"";
-    vm_deallocate(mach_task_self(), address, size);
-    return icli_system_json(@{
-        @"status": @(status),
-        @"message": @(xpc_strerror(status)),
-        @"domain": domainName,
-        @"description": text
-    });
+    NSString *domain = nil, *text = nil;
+    int st = shmemCall(RPrintService, label, &domain, &text);
+    return st < 0 ? statusJSON(ENOMEM, nil) : statusJSON(st, @{@"domain": domain, @"description": text});
 }
 
 char *icli_launchd_getenv_json(const char *key) {
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_string(message, "envvar", key);
-    xpc_object_t reply = NULL;
-    int status = launchdRoutine(RoutineGetEnvironment, DomainCaller, 0, message, &reply);
-    const char *value = status == 0 && reply ? xpc_dictionary_get_string(reply, "value") : NULL;
-    NSMutableDictionary *result = [@{
-        @"status": @(status),
-        @"message": @(xpc_strerror(status)),
-        @"exists": @(value != NULL)
-    } mutableCopy];
-    if (value) result[@"value"] = icli_system_string(value, SIZE_MAX);
-    return icli_system_json(result);
+    xpc_object_t m = xpcDict(NULL), reply = NULL;
+    xpc_dictionary_set_string(m, "envvar", key);
+    int st = launchdRoutine(RGetEnv, DomainCaller, 0, m, &reply);
+    const char *v = st == 0 && reply ? xpc_dictionary_get_string(reply, "value") : NULL;
+    return statusJSON(st, v ? @{@"exists": @YES, @"value": icli_system_string(v, SIZE_MAX)} : @{@"exists": @NO});
 }
 
 char *icli_launchd_setenv_json(const char *key, const char *value, bool unset) {
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_object_t environment = xpc_dictionary_create(NULL, NULL, 0);
-    if (unset) {
-        xpc_dictionary_set_value(environment, key, xpc_null_create());
-    } else {
-        xpc_dictionary_set_string(environment, key, value);
-    }
-    xpc_dictionary_set_value(message, "envvars", environment);
-    int status = launchdRoutine(RoutineSetEnvironment, DomainCaller, 0, message, NULL);
-    return icli_system_json(@{@"status": @(status), @"message": @(xpc_strerror(status))});
-}
-
-/// `launchctl stop` for a system-domain label; launchd relaunches KeepAlive
-/// services such as SpringBoard.
-int icli_launchd_stop(const char *label) {
-    return launchdRoutine(RoutineStop, DomainSystem, 0, serviceMessage(label), NULL);
+    xpc_object_t m = xpcDict(NULL), env = xpcDict(NULL);
+    if (unset) xpc_dictionary_set_value(env, key, xpc_null_create());
+    else xpc_dictionary_set_string(env, key, value);
+    xpc_dictionary_set_value(m, "envvars", env);
+    return statusJSON(launchdRoutine(RSetEnv, DomainCaller, 0, m, NULL), nil);
 }

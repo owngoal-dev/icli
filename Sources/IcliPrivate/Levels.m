@@ -1,163 +1,87 @@
 #import "IcliPrivate.h"
 #import "Settle.h"
-#import <Foundation/Foundation.h>
+#import "IcliJSON.h"
 #import <UIKit/UIKit.h>
-#import <dlfcn.h>
-#import <objc/message.h>
 
-// tvOS has no battery: report what UIDevice reports for an unknown one.
-double icli_battery_fraction(void) {
-#if TARGET_OS_TV
-    return -1;
-#else
-    UIDevice *device = [UIDevice currentDevice];
-    device.batteryMonitoringEnabled = YES;
-    return device.batteryLevel;
-#endif
-}
+static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static void *bksSym(const char *name) { void *h = icli_priv_framework("BackBoardServices"); return h ? dlsym(h, name) : NULL; }
 
-int icli_battery_state(void) {
 #if TARGET_OS_TV
-    return 0;
+double icli_battery_fraction(void) { return -1; }
+int icli_battery_state(void) { return 0; }
 #else
-    UIDevice *device = [UIDevice currentDevice];
-    device.batteryMonitoringEnabled = YES;
-    return (int)device.batteryState;
+static UIDevice *batteryDevice(void) { UIDevice *d = UIDevice.currentDevice; d.batteryMonitoringEnabled = YES; return d; }
+double icli_battery_fraction(void) { return batteryDevice().batteryLevel; }
+int icli_battery_state(void) { return (int)batteryDevice().batteryState; }
 #endif
-}
 
 double icli_brightness_get(void) {
-    void *handle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
-    float (*get)(void) = handle ? dlsym(handle, "BKSDisplayBrightnessGetCurrent") : NULL;
+    float (*get)(void) = bksSym("BKSDisplayBrightnessGetCurrent");
     if (get) return get();
 #if TARGET_OS_TV
     return -1;
 #else
-    return [UIScreen mainScreen].brightness;
+    return UIScreen.mainScreen.brightness;
 #endif
 }
 
 static id brightnessClient(void) {
-    dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_NOW);
-    Class clientClass = NSClassFromString(@"BrightnessSystemClient");
-    if (![clientClass instancesRespondToSelector:@selector(setProperty:forKey:)] ||
-        ![clientClass instancesRespondToSelector:@selector(copyPropertyForKey:)]) {
-        return nil;
-    }
-    return [[clientClass alloc] init];
+    icli_priv_framework("CoreBrightness");
+    Class cls = NSClassFromString(@"BrightnessSystemClient");
+    return [cls instancesRespondToSelector:@selector(setProperty:forKey:)]
+        && [cls instancesRespondToSelector:@selector(copyPropertyForKey:)] ? [cls new] : nil;
 }
 
-// A copy-family method returns +1; through a plain objc_msgSend cast ARC
-// would take it as +0 and leak it on every call.
+// copy-family selector returns +1; annotate so ARC does not leak through objc_msgSend.
 typedef id (*CopyProperty)(id, SEL, id) NS_RETURNS_RETAINED;
 
 int icli_auto_brightness(void) {
     id client = brightnessClient();
-    id value = client
-        ? ((CopyProperty)objc_msgSend)(client, @selector(copyPropertyForKey:), @"DisplayBrightnessAuto")
-        : nil;
+    id value = client ? ((CopyProperty)objc_msgSend)(client, @selector(copyPropertyForKey:), @"DisplayBrightnessAuto") : nil;
     return [value respondsToSelector:@selector(boolValue)] ? [value boolValue] : -1;
 }
 
-// CoreBrightness takes a committed value as the user's own setting, the way
-// Control Center's slider does. A raw backboardd level is pulled back to the
-// ambient-light curve within seconds; with auto-brightness on, a committed
-// value can still drift as ambient light changes.
-static bool setUserBrightness(double value) {
-    id client = brightnessClient();
-    if (!client) {
-        return false;
-    }
-    NSDictionary *request = @{@"Brightness": @(value), @"Commit": @YES};
-    return ((BOOL (*)(id, SEL, id, id))objc_msgSend)(
-        client,
-        @selector(setProperty:forKey:),
-        request,
-        @"DisplayBrightness"
-    );
-}
-
-// backboardd honours BKSDisplayBrightnessSet only from clients holding
-// com.apple.backboard.displaybrightness; the request is sent asynchronously,
-// so wait before the caller reads the value back.
 bool icli_brightness_set(double value) {
-    double v = value;
-    if (v < 0) v = 0;
-    if (v > 1) v = 1;
-    if (setUserBrightness(v)) {
-        icli_settle(0.3);
-        return true;
+    double v = clamp01(value);
+    id client = brightnessClient();
+    // Commit via CoreBrightness like Control Center; raw backboardd values snap back to the ambient curve.
+    BOOL ok = client && ((BOOL (*)(id, SEL, id, id))objc_msgSend)(
+        client, @selector(setProperty:forKey:), @{@"Brightness": @(v), @"Commit": @YES}, @"DisplayBrightness");
+    if (!ok) {
+        void (*set)(float, int) = bksSym("BKSDisplayBrightnessSet");
+        if (!set) return false;
+        set((float)v, 1);
     }
-    void *handle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
-    void (*set)(float, int) = handle ? dlsym(handle, "BKSDisplayBrightnessSet") : NULL;
-    if (!set) {
-        return false;
-    }
-    set((float)v, 1);
     icli_settle(0.3);
     return true;
 }
 
 static id avSystemController(void) {
+    static const char *const fws[] = {"Celestial", "MediaExperience"};
     Class c = NSClassFromString(@"AVSystemController");
-    if (!c) {
-        dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_NOW);
-        c = NSClassFromString(@"AVSystemController");
-    }
-    if (!c) {
-        dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", RTLD_NOW);
-        c = NSClassFromString(@"AVSystemController");
-    }
-    if ([c respondsToSelector:@selector(sharedAVSystemController)]) {
-        return [c performSelector:@selector(sharedAVSystemController)];
-    }
-    return nil;
+    for (int i = 0; !c && i < 2; i++) { icli_priv_framework(fws[i]); c = NSClassFromString(@"AVSystemController"); }
+    SEL sel = @selector(sharedAVSystemController);
+    return [c respondsToSelector:sel] ? ((id (*)(id, SEL))objc_msgSend)(c, sel) : nil;
 }
-
-static NSString *volumeCategory(const char *category) {
-    if (category && category[0]) {
-        return [NSString stringWithUTF8String:category];
-    }
-    return @"Audio/Video";
-}
+static NSString *volumeCategory(const char *category) { return (category && *category) ? icli_str(category) : @"Audio/Video"; }
 
 double icli_volume_get(const char *category) {
     id ctl = avSystemController();
-    if (![ctl respondsToSelector:@selector(getVolume:forCategory:)]) {
-        return -1;
-    }
+    if (![ctl respondsToSelector:@selector(getVolume:forCategory:)]) return -1;
     float vol = 0;
-    ((BOOL (*)(id, SEL, float *, NSString *))objc_msgSend)(
-        ctl,
-        @selector(getVolume:forCategory:),
-        &vol,
-        volumeCategory(category)
-    );
+    ((BOOL (*)(id, SEL, float *, NSString *))objc_msgSend)(ctl, @selector(getVolume:forCategory:), &vol, volumeCategory(category));
     return vol;
 }
 
 bool icli_volume_set(double value, const char *category) {
     id ctl = avSystemController();
-    if (!ctl) {
-        return false;
-    }
-    float v = (float)value;
-    if (v < 0) v = 0;
-    if (v > 1) v = 1;
+    if (!ctl) return false;
+    float v = (float)clamp01((float)value);
     NSString *cat = volumeCategory(category);
-    SEL sel = @selector(setVolume:forCategory:);
-    if (![ctl respondsToSelector:sel]) {
-        sel = @selector(setVolumeTo:forCategory:);
-    }
-    // The setter's return type is not established; the runtime signature says
-    // whether there is a BOOL to read.
+    SEL sel = [ctl respondsToSelector:@selector(setVolume:forCategory:)] ? @selector(setVolume:forCategory:) : @selector(setVolumeTo:forCategory:);
     NSMethodSignature *sig = [ctl methodSignatureForSelector:sel];
-    if (!sig) {
-        return false;
-    }
-    if (sig.methodReturnLength >= sizeof(BOOL)) {
-        return ((BOOL (*)(id, SEL, float, NSString *))objc_msgSend)(ctl, sel, v, cat);
-    }
+    if (!sig) return false;
+    if (sig.methodReturnLength >= sizeof(BOOL)) return ((BOOL (*)(id, SEL, float, NSString *))objc_msgSend)(ctl, sel, v, cat);
     ((void (*)(id, SEL, float, NSString *))objc_msgSend)(ctl, sel, v, cat);
     return true;
 }
