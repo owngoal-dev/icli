@@ -7,7 +7,7 @@
 | `app list` | Installed apps with bundle ID, name, version, path | | no | unlocked |
 | `app search <query>` | Apps whose name or bundle ID matches | | no | unlocked |
 | `app running` | Live app processes with PIDs, from RunningBoard when available (`source` reports a process-list fallback) | | no | unlocked |
-| `app frontmost` | Foreground app bundle ID with `verified` and `source`; the home screen may report `com.apple.springboard` with `verified: false` | | no | unlocked |
+| `app frontmost` | Foreground app bundle ID with `verified` and `source`; on iOS/iPadOS the home screen (and lock screen) reports `com.apple.springboard` with `verified: true` when SpringBoard is running and all candidate handles succeed | | no | unlocked |
 | `app info <bundle-id>` | LaunchServices record: bundle path, executable, version, entitlements | | no | unlocked |
 | `app launch <bundle-id>` | Launch and wait up to 5 s for the app to be frontmost | | no | unlocked |
 | `app open <url>` | Open a URL, optionally in a specific app | `--bundle <bundle-id>` | no | unlocked |

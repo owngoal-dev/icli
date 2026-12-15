@@ -15,7 +15,7 @@ icli ui wait 'Ready element' --timeout 5
 icli ui wait-gone 'Loading' --timeout 10
 ```
 
-`app frontmost` marks a bundle ID `verified: true` only when RunningBoard has one non-widget focal app. A SpringBoard-query fallback is marked `verified: false`; UI commands stop if they cannot verify the target. `app running` reports its `source` as `runningboard` or `processes`.
+`app frontmost` marks a bundle ID `verified: true` when RunningBoard has one non-widget focal app, or on iOS/iPadOS when RunningBoard reads every candidate handle without error, finds no focal app, and SpringBoard is running (Home Screen or Lock Screen). A SpringBoard-query fallback is marked `verified: false`; UI commands stop if they cannot verify the target. `app running` reports its `source` as `runningboard` or `processes`.
 
 For coordinate input, read the screen dimensions first. Coordinates are **points** in the orientation shown on screen, including those returned by accessibility and OCR. On an iPad held in landscape, `screen info` reports a landscape width and height:
 
