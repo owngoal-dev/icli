@@ -120,8 +120,8 @@ public func unregisterApp(_ path: String, force: Bool) throws -> [String: Any] {
     try requireForce(force, "unregister \(path)")
     let before = try appRegistration(path)
     guard before["registered"] as? Bool == true else {
-        if hasIDroidInstalld(), isBootstrapApplicationsApp(path) {
-            wakeIDroidInstalld()
+        if IDroidInstalld.isPresent(), isBootstrapApplicationsApp(path) {
+            try ensure(IDroidInstalld.wake(), "\(path) was not unregistered: \(IDroidInstalld.notListening)")
             return ["unregistered": true, "path": path, "delegated": "idroid-installd"]
         }
         return ["unregistered": false, "path": path, "message": "app is not registered"]
