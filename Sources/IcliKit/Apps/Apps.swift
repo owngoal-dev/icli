@@ -119,7 +119,13 @@ public func appRegistration(_ path: String) throws -> [String: Any] { try bridge
 public func unregisterApp(_ path: String, force: Bool) throws -> [String: Any] {
     try requireForce(force, "unregister \(path)")
     let before = try appRegistration(path)
-    guard before["registered"] as? Bool == true else { return ["unregistered": false, "path": path, "message": "app is not registered"] }
+    guard before["registered"] as? Bool == true else {
+        if hasIDroidInstalld(), isBootstrapApplicationsApp(path) {
+            wakeIDroidInstalld()
+            return ["unregistered": true, "path": path, "delegated": "idroid-installd"]
+        }
+        return ["unregistered": false, "path": path, "message": "app is not registered"]
+    }
     try ensure(icli_unregister_app(path), "unregister failed: \(path)")
     try ensure(appRegistration(path)["registered"] as? Bool == false, "LaunchServices still lists the app after unregistration: \(path)")
     return ["unregistered": true, "path": path, "bundle_id": before["bundle_id"] ?? ""]

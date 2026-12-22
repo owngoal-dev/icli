@@ -151,7 +151,8 @@ char *icli_launchd_load_json(const char **paths, int count, bool load, bool over
     return batchJSON(load ? RLoad : RUnload, DomainCaller, "paths", paths, count, ^(xpc_object_t m) {
         xpc_dictionary_set_bool(m, "legacy-load", true);
         xpc_dictionary_set_bool(m, load ? "enable" : "disable", override);
-        if (!load) xpc_dictionary_set_bool(m, "no-einprogress", true);
+        // Omit no-einprogress on unload: if launchd cannot terminate the job (e.g. ENOTSUP on iDroid),
+        // it transitions the job to languishing and never replies. Callers wait and escalate in Services.swift.
     });
 }
 char *icli_launchd_enable_json(const char *label, bool enable) {
