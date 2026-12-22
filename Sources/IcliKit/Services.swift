@@ -29,24 +29,61 @@ public func loadServices(_ paths: [String], load: Bool, override: Bool) throws -
     var cStrings = absolute.map { UnsafePointer<CChar>(strdup($0)) }
     defer { cStrings.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
     let raw = cStrings.withUnsafeMutableBufferPointer { icli_launchd_load_json($0.baseAddress, Int32($0.count), load, override) }
-    let errors = try decode(raw, action: load ? "load" : "unload")["errors"] as? [String: Any] ?? [:]
-    let services: [[String: Any]] = try absolute.flatMap(launchdPlists(at:)).compactMap { plist in
-        guard let label = NSDictionary(contentsOfFile: plist)?["Label"] as? String else { return nil }
-        var row = try serviceStatus(label); row["path"] = plist; return row
-    }
-    var payload: [String: Any] = ["paths": absolute, "loaded": load, "services": services, "errors": errors, "verified": true]
-    if rootHide { payload["patched"] = patched }
+    var errors = try decode(raw, action: load ? "load" : "unload", benign: load ? [] : [Int(EINPROGRESS)])["errors"] as? [String: Any] ?? [:]
+    var unchanged = false
     if !errors.isEmpty {
-        // launchd returns EEXIST/EALREADY (load) or 113 ENOSERVICE (unload) when already in the requested state.
-        let benign = errors.values.allSatisfy {
-            (($0 as? [String: Any])?["code"] as? Int).map { load ? $0 == EEXIST || $0 == EALREADY : $0 == 113 } ?? false
+        // launchd returns EEXIST/EALREADY (load), 113 ENOSERVICE (unload), or EINPROGRESS (async unload teardown).
+        let codes = errors.values.map { ($0 as? [String: Any])?["code"] as? Int }
+        let benign = codes.allSatisfy { code in
+            code.map { load ? ($0 == EEXIST || $0 == EALREADY) : ($0 == 113 || $0 == Int(EINPROGRESS)) } ?? false
         }
         try ensure(benign, "launchd rejected \(errors.count) path(s): \(errors)")
-        payload["unchanged"] = true
+        unchanged = codes.allSatisfy { code in code.map { load ? ($0 == EEXIST || $0 == EALREADY) : ($0 == 113) } ?? false }
+        // Every successful unload of a running job reports EINPROGRESS. waitForUnload settles it below, so it is not an error to the caller.
+        if !load { errors = errors.filter { ($0.value as? [String: Any])?["code"] as? Int != Int(EINPROGRESS) } }
     }
+    let targets: [(path: String, label: String)] = absolute.flatMap(launchdPlists(at:)).compactMap { plist in
+        guard let label = NSDictionary(contentsOfFile: plist)?["Label"] as? String else { return nil }
+        return (plist, label)
+    }
+    let services = load ? try readServiceRows(targets) : try waitForUnload(targets)
+    var payload: [String: Any] = ["paths": absolute, "loaded": load, "services": services, "errors": errors, "verified": true]
+    if rootHide { payload["patched"] = patched }
+    if unchanged { payload["unchanged"] = true }
     let unexpected = services.filter { ($0["loaded"] as? Bool) != load }
     try ensure(unexpected.isEmpty, "\(unexpected.count) service(s) did not reach the requested state: \(unexpected.compactMap { $0["label"] })")
     return payload
+}
+
+private func readServiceRows(_ targets: [(path: String, label: String)]) throws -> [[String: Any]] {
+    try targets.map { target in
+        var row = try serviceStatus(target.label); row["path"] = target.path; return row
+    }
+}
+
+// Wait for async unload teardown; if launchd could not terminate a running job (e.g. ENOTSUP on iDroid),
+// signal the remaining PID directly (SIGTERM then SIGKILL) so launchd can reap it and finish unloading.
+private func waitForUnload(_ targets: [(path: String, label: String)]) throws -> [[String: Any]] {
+    var rows = try readServiceRows(targets)
+    if rows.allSatisfy({ $0["loaded"] as? Bool == false }) { return rows }
+    func pollUnloaded(timeout: TimeInterval) throws -> Bool {
+        try poll(timeout: timeout, interval: 0.1) { () -> Bool? in
+            rows = try readServiceRows(targets)
+            return rows.allSatisfy({ $0["loaded"] as? Bool == false }) ? true : nil
+        } == true
+    }
+    if try pollUnloaded(timeout: 2.0) { return rows }
+    let selfPID = Int(getpid())
+    func signalRemaining(_ sig: Int32) {
+        for row in rows where row["loaded"] as? Bool == true {
+            if let pid = row["pid"] as? Int, pid > 0, pid != selfPID { _ = Darwin.kill(pid_t(pid), sig) }
+        }
+    }
+    signalRemaining(SIGTERM)
+    if try pollUnloaded(timeout: 1.0) { return rows }
+    signalRemaining(SIGKILL)
+    _ = try pollUnloaded(timeout: 5.0)
+    return rows
 }
 
 // RootHide's launchctl rewrites plist paths before bootstrapping; unparseable plists are left for launchd.

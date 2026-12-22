@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import IcliPrivate
 import IcliSystem
@@ -173,9 +174,52 @@ func registerPlan(_ plan: RegistrationPlan, created: inout [CreatedContainer]) t
     return record
 }
 
+private let iDroidWakeFIFO = "/private/var/mobile/Media/iDroidInbox/.wake"
+private let containersPrefix = "/var/containers/Bundle/Application/"
+
+func hasIDroidInstalld() -> Bool {
+    var st = stat()
+    return lstat(iDroidWakeFIFO, &st) == 0 && (st.st_mode & S_IFMT) == S_IFIFO
+}
+
+@discardableResult
+func wakeIDroidInstalld() -> Bool {
+    let fd = open(iDroidWakeFIFO, O_WRONLY | O_NONBLOCK)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    var byte: UInt8 = 0x31
+    return write(fd, &byte, 1) == 1
+}
+
+func isBootstrapApplicationsApp(_ path: String) -> Bool {
+    guard JailbreakRoot.current.layout == .rootless else { return false }
+    let appsDir = normalizedAppPath(JailbreakRoot.current.jbrootPath("/Applications"))
+    let loc = normalizedAppPath(path), prefix = appsDir + "/"
+    return appsDir != "/Applications" && loc.hasPrefix(prefix) && !loc.dropFirst(prefix.count).contains("/")
+}
+
+private func isIDroidContainer(_ bundleContainer: String) -> Bool {
+    guard let meta = NSDictionary(contentsOfFile: bundleContainer + "/.com.apple.mobile_container_manager.metadata.plist"),
+          let creator = meta["MCMMetadataCreator"] as? String else { return false }
+    return creator.hasPrefix("idroid-installd")
+}
+
+private func iDroidForeignConflict(bundleID: String, path: String, apps: RegisteredApps) -> String? {
+    guard let other = apps.byID[bundleID], let otherPath = other["path"] as? String,
+          otherPath != normalizedAppPath(path) else { return nil }
+    if otherPath.hasPrefix(containersPrefix) {
+        let dir = containersPrefix + otherPath.dropFirst(containersPrefix.count).prefix { $0 != "/" }
+        if isIDroidContainer(dir) { return nil }
+    }
+    if case let .foreign(owner) = bundleOwner(otherPath, record: other) {
+        return "\(bundleID) is already installed at \(otherPath), \(owner)"
+    }
+    return nil
+}
+
 private enum BundleOwner { case bootstrap(jbroot: String?), container, foreign(String) }
 private func bundleOwner(_ path: String, record: [String: Any]?) -> BundleOwner {
-    let loc = normalizedAppPath(path), containers = "/var/containers/Bundle/Application/"
+    let loc = normalizedAppPath(path), containers = containersPrefix
     if loc.hasPrefix(containers) {
         let dir = containers + loc.dropFirst(containers.count).prefix { $0 != "/" }
         if dir.hasPrefix(containers + ".jbroot-") { return .bootstrap(jbroot: dir) }
@@ -206,7 +250,19 @@ private func ownedRegistrationPlan(_ path: String, apps: RegisteredApps) throws 
 
 public func registerApp(_ path: String) throws -> [String: Any] {
     try ensure(FileManager.default.fileExists(atPath: path + "/Info.plist"), "not an app bundle: \(path)")
-    let plan = try ownedRegistrationPlan(path, apps: RegisteredApps())
+    let apps = try RegisteredApps()
+    // On iDroid, idroid-installd mirrors rootless /var/jb/Applications bundles into /var/containers; wake it instead of fighting it.
+    if hasIDroidInstalld(), isBootstrapApplicationsApp(path) {
+        guard let info = bundleInfoPlist(path), let bundleID = nonEmptyString(info["CFBundleIdentifier"]) else {
+            throw IcliError.failed("not an app bundle: \(path)")
+        }
+        if let conflict = iDroidForeignConflict(bundleID: bundleID, path: path, apps: apps) { throw IcliError.failed(conflict) }
+        wakeIDroidInstalld()
+        var result: [String: Any] = ["registered": true, "bundle_id": bundleID, "path": path, "delegated": "idroid-installd"]
+        if let mirrored = apps.byID[bundleID]?["path"] as? String { result["mirrored_path"] = mirrored }
+        return result
+    }
+    let plan = try ownedRegistrationPlan(path, apps: apps)
     var created: [CreatedContainer] = []
     guard let record = try registerPlan(plan, created: &created) else {
         throw IcliError.failed("LaunchServices did not list the app after registration: \(path)")
@@ -227,6 +283,19 @@ public func refreshApps(directory: String?) throws -> [String: Any] {
         try ensure(installed[id] == nil, "duplicate bundle identifier: \(id)")
         installed[id] = path
     }
+    let before = try RegisteredApps()
+    if hasIDroidInstalld(), JailbreakRoot.current.layout == .rootless,
+       root == normalizedAppPath(JailbreakRoot.current.jbrootPath("/Applications"))
+    {
+        var delegated: [String] = [], skipped: [String] = []
+        for (id, path) in installed.sorted(by: { $0.key < $1.key }) {
+            if iDroidForeignConflict(bundleID: id, path: path, apps: before) != nil { skipped.append(path) }
+            else { delegated.append(path) }
+        }
+        wakeIDroidInstalld()
+        return ["directory": root, "registered": delegated, "unchanged": [String](), "unregistered": [String](),
+                "skipped": skipped, "failed": [String](), "unverified": [String](), "delegated": "idroid-installd"]
+    }
     func mismatch(_ path: String, _ plan: RegistrationPlan, in apps: RegisteredApps) throws -> String? {
         guard apps.byPath[normalizedAppPath(path)] != nil, let record = try registeredRecord(plan.app.bundleID, at: path)
         else { return "LaunchServices does not list \(path)" }
@@ -234,7 +303,6 @@ public func refreshApps(directory: String?) throws -> [String: Any] {
     }
     var registered: [String] = [], unchanged: [String] = [], skipped: [String] = []
     var unregistered: [String] = [], failed: [String] = [], plans: [String: RegistrationPlan] = [:]
-    let before = try RegisteredApps()
     for (_, path) in installed.sorted(by: { $0.key < $1.key }) {
         guard let plan = try? ownedRegistrationPlan(path, apps: before) else { skipped.append(path); continue }
         plans[path] = plan

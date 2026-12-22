@@ -757,7 +757,7 @@ def launchd_services(d):
         assert svcs('remove', label)['accepted'] is True; time.sleep(0.5); chk(svc('status', label), loaded=False, running=False)
         assert st['pid'] not in d.pids('sleep'), 'daemon process survived unload'
         assert svcs('bootstrap', plist)['verified'] is True
-        assert chk(svcs('bootout', plist), verified=True)['services'][0]['loaded'] is False and svcs('unload', plist)['unchanged'] is True
+        assert chk(svcs('bootout', plist), verified=True, errors={})['services'][0]['loaded'] is False and svcs('unload', plist)['unchanged'] is True
         assert chk(svcs('load', folder), verified=True)['services'][0]['path'] == f'{folder}/{label}.plist'
         time.sleep(1); assert svc('status', label)['running'] is True and svcs('unload', folder)['verified'] is True
     finally: svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
