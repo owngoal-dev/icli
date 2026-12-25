@@ -121,14 +121,11 @@ public func setPlistValue(_ path: String, key: String, json: String?) throws -> 
     ]
 }
 
+/// At most 500 matches; `truncated` says that the search stopped there, with
+/// part of the tree not looked at.
 public func findFiles(root: String, pattern: String) throws -> [String: Any] {
-    let enumerator = fm.enumerator(atPath: root), pred = pattern.lowercased()
-    var matches: [String] = []
-    while let rel = enumerator?.nextObject() as? String {
-        if rel.lowercased().contains(pred) { matches.append((root as NSString).appendingPathComponent(rel)) }
-        if matches.count >= 500 { break }
-    }
-    return ["root": root, "pattern": pattern, "matches": matches]
+    let found = FileSearch.run(root: root, pattern: pattern)
+    return ["root": root, "pattern": pattern, "matches": found.matches, "truncated": found.truncated]
 }
 
 public func readPlist(_ path: String) throws -> [String: Any] { ["path": path, "plist": jsonSafe(try loadPlist(path))] }

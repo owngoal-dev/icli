@@ -17,6 +17,11 @@ int icli_reboot(bool userspace) {
     if (!reboot3) return ENOSYS;
     errno = 0; return reboot3(userspace ? 0x2000000000000000ULL : 0x8000000000000000ULL, 0) == 0 ? 0 : (errno ?: EIO);
 }
+int icli_shutdown(void) {
+    if (!reboot3) return ENOSYS;
+    // What `launchctl reboot halt` asks for: a full reboot with RB_HALT (0x08).
+    errno = 0; return reboot3(0x8000000000000000ULL | 0x08, 0) == 0 ? 0 : (errno ?: EIO);
+}
 bool icli_springboard_relaunch(void) {
     icli_priv_framework("SpringBoardServices");
     Class actCls = NSClassFromString(@"SBSRelaunchAction");

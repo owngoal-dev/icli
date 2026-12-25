@@ -11,9 +11,16 @@ public struct PasscodeLedger {
     public struct State {
         public var salt: Data
         public var rejected: [(digest: Data, at: Date)]
+        /// The device counted the last rejection too.
+        public var counted = false
         public var failures: Int { rejected.count }
         public func contains(_ digest: Data) -> Bool { rejected.contains { $0.digest == digest } }
         public mutating func recordRejected(_ digest: Data, at date: Date = Date()) { if !contains(digest) { rejected.append((digest, date)) } }
+        /// Starts over when somebody has unlocked the device since the last rejection. That is so while
+        /// the keybag is open, and when the device counted the rejection and no longer does.
+        public mutating func startOver(lockState: Int?, failedAttempts: Int?) {
+            if lockState == 0 || (counted && failedAttempts == 0) { rejected.removeAll(); counted = false }
+        }
     }
 
     public let path: String
@@ -75,12 +82,12 @@ public struct PasscodeLedger {
                   let at = e["at"] as? Double else { throw corrupt }
             return (digest, Date(timeIntervalSince1970: at))
         }
-        return State(salt: salt, rejected: rejected)
+        return State(salt: salt, rejected: rejected, counted: obj["counted"] as? Bool ?? false)
     }
 
     static func encode(_ state: State) throws -> Data {
         let object: [String: Any] = [
-            "version": 1, "iterations": Int(iterations), "salt": state.salt.base64EncodedString(),
+            "version": 1, "iterations": Int(iterations), "salt": state.salt.base64EncodedString(), "counted": state.counted,
             "rejected": state.rejected.map { ["digest": $0.digest.base64EncodedString(), "at": $0.at.timeIntervalSince1970] },
         ]
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])

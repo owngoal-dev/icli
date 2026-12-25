@@ -12,7 +12,7 @@ __attribute__((used, section("__TEXT,__launchctl"))) static const uint8_t launch
 enum {
     RKickstart = 702, RPrintService = 708, RLoad = 800, RUnload = 801, REnable = 808, RDisable = 809,
     RKill = 812, RStart = 813, RStop = 814, RList = 815, RRemove = 816, RSetEnv = 819, RGetEnv = 820, RPrint = 828,
-    DomainSystem = 1, DomainUser = 2, DomainCaller = 7, LaunchdNoSuchService = 113,
+    DomainSystem = 1, DomainUser = 2, DomainCaller = 7, LaunchdNoSuchService = 113, LaunchdWrongSession = 134,
 };
 static const vm_size_t kShmemSize = 0x100000;
 
@@ -87,10 +87,13 @@ static int launchdRoutine(uint64_t routine, uint64_t domain, uint64_t handle, xp
     return st;
 }
 
+// A remove answers ESRCH for a service the domain does not have. To other requests that can mean a service without a process.
+static bool isMissing(uint64_t routine, int status) { return status == LaunchdNoSuchService || (routine == RRemove && status == ESRCH); }
+
 static int serviceCall(uint64_t routine, xpc_object_t msg, xpc_object_t (^make)(void), NSString **domain, xpc_object_t *reply) {
     Domain d[2];
     int n = serviceDomains(d, true), st = LaunchdNoSuchService;
-    for (int i = 0; i < n && st == LaunchdNoSuchService; i++) {
+    for (int i = 0; i < n && isMissing(routine, st); i++) {
         st = launchdRoutine(routine, d[i].type, d[i].handle, make ? make() : msg, reply);
         *domain = d[i].name;
     }
@@ -138,25 +141,38 @@ static NSDictionary *errorsFromReply(xpc_object_t reply) {
     return errs;
 }
 
-static char *batchJSON(uint64_t routine, uint64_t domain, const char *key, const char **items, int count, void (^cfg)(xpc_object_t)) {
+static NSMutableDictionary *batchCall(uint64_t routine, Domain domain, const char *key, const char **items, int count, void (^cfg)(xpc_object_t)) {
     xpc_object_t m = xpcDict(NULL), a = xpc_array_create(NULL, 0), reply = NULL;
     for (int i = 0; i < count; i++) xpc_array_set_string(a, XPC_ARRAY_APPEND, items[i]);
     xpc_dictionary_set_value(m, key, a);
     if (cfg) cfg(m);
-    int st = launchdRoutine(routine, domain, 0, m, &reply);
-    return statusJSON(st, @{@"errors": errorsFromReply(reply)});
+    int st = launchdRoutine(routine, domain.type, domain.handle, m, &reply);
+    return statusDict(st, @{@"errors": errorsFromReply(reply)});
 }
 
-char *icli_launchd_load_json(const char **paths, int count, bool load, bool override) {
-    return batchJSON(load ? RLoad : RUnload, DomainCaller, "paths", paths, count, ^(xpc_object_t m) {
+static NSMutableDictionary *loadCall(Domain domain, const char **paths, int count, bool load, bool override) {
+    return batchCall(load ? RLoad : RUnload, domain, "paths", paths, count, ^(xpc_object_t m) {
         xpc_dictionary_set_bool(m, "legacy-load", true);
         xpc_dictionary_set_bool(m, load ? "enable" : "disable", override);
         // Omit no-einprogress on unload: if launchd cannot terminate the job (e.g. ENOTSUP on iDroid),
         // it transitions the job to languishing and never replies. Callers wait and escalate in Services.swift.
     });
 }
+char *icli_launchd_load_json(const char **paths, int count, bool load, bool override) {
+    return icli_system_json(loadCall((Domain){DomainCaller, 0, nil}, paths, count, load, override));
+}
+char *icli_launchd_load_elsewhere_json(const char *path, bool load, bool override) {
+    Domain d[2];
+    NSMutableDictionary *res = nil;
+    for (int i = 0, n = serviceDomains(d, true); i < n; i++) {
+        res = loadCall(d[i], &path, 1, load, override);
+        NSDictionary *error = [res[@"errors"] allValues].firstObject;
+        if ([error[@"code"] intValue] != (load ? LaunchdWrongSession : LaunchdNoSuchService)) break;
+    }
+    return icli_system_json(res);
+}
 char *icli_launchd_enable_json(const char *label, bool enable) {
-    return batchJSON(enable ? REnable : RDisable, DomainSystem, "names", &label, 1, nil);
+    return icli_system_json(batchCall(enable ? REnable : RDisable, (Domain){DomainSystem, 0, nil}, "names", &label, 1, nil));
 }
 
 static char *domainListJSON(const char *label) {

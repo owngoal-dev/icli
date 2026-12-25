@@ -26,6 +26,14 @@ public func runningApps() throws -> [String: Any] {
     return ["apps": running, "count": running.count, "source": "processes"]
 }
 
+/// The rows `runningApps` starts from, `{bundle_id, pid, executable}`, without
+/// asking LaunchServices about every installed app: for a caller that only
+/// wants to know which process belongs to which app.
+public func runningAppProcesses() throws -> [String: Any] {
+    guard let rows = runningBoardApps() else { throw IcliError.unavailable("RunningBoard does not name the running apps on this system.") }
+    return ["apps": rows, "count": rows.count, "source": "runningboard"]
+}
+
 private func runningBoardApps() -> [[String: Any]]? {
     (try? bridgeJSON(icli_runningboard_apps_json(), "RunningBoard applications"))?["apps"] as? [[String: Any]]
 }
@@ -46,15 +54,16 @@ private func appPIDs(_ app: [String: Any], in processes: [[String: Any]]) -> [In
     return pids
 }
 
-func frontmostPID() throws -> Int32 {
+/// The app in front, and the system's shell, which draws alerts over it (0 where none runs).
+func frontmostPIDs() throws -> (app: Int32, shell: Int32) {
     let frontmost = frontmostApp()
     guard frontmost["verified"] as? Bool == true, let bundleID = frontmost["bundle_id"] as? String
     else { throw IcliError.failed("frontmost application could not be verified") }
     let processes = try processDicts()
-    if bundleID == SystemShell.bundleID,
-       let pid = processes.first(where: { $0["name"] as? String == SystemShell.processName })?["pid"] as? Int { return Int32(pid) }
+    let shell = Int32(processes.first { $0["name"] as? String == SystemShell.processName }?["pid"] as? Int ?? 0)
+    if bundleID == SystemShell.bundleID, shell > 0 { return (shell, shell) }
     guard let pid = try appPIDs(appInfo(bundleID), in: processes).first else { throw IcliError.failed("frontmost app process not found: \(bundleID)") }
-    return Int32(pid)
+    return (Int32(pid), shell)
 }
 
 public func appInfo(_ bundleID: String) throws -> [String: Any] {
@@ -149,8 +158,11 @@ public func appHandlers(_ urlOrScheme: String) throws -> [String: Any] {
 }
 
 public func openAppURL(_ url: String, bundleID: String?) throws -> [String: Any] {
-    try ensure(icli_open_url_in_app(url, bundleID), "open failed: \(url)")
-    var payload: [String: Any] = ["url": url]; if let bundleID { payload["bundle_id"] = bundleID }; return payload
+    guard let bundleID, !bundleID.isEmpty else { return try openURL(url) }
+    var refusal: UnsafeMutablePointer<CChar>?
+    let opened = icli_open_url_in_app(url, bundleID, &refusal), reason = takeCString(refusal)
+    try ensure(opened, "\(bundleID) did not open \(url)" + (reason.map { ": \($0)" } ?? ""))
+    return ["url": url, "bundle_id": bundleID]
 }
 
 public func appURLSchemes() throws -> [String: Any] {

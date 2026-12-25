@@ -4,7 +4,10 @@ import IcliKit
 private let defaultKeychainGroup = "icli.test"
 
 struct Sec: ParsableCommand {
-    static let configuration = cfg("Manage keychain items and check for SSL Kill Switch files.", subcommands: [Keychain.self, SSLKillswitch.self])
+    static let configuration = cfg(
+        "Manage keychain items and trusted roots, and check for SSL Kill Switch files.",
+        subcommands: [Keychain.self, CA.self, SSLKillswitch.self]
+    )
     struct Keychain: ParsableCommand {
         static let configuration = cfg(
             "Keychain items", subcommands: [List.self, Database.self, Get.self, Add.self, Update.self, Delete.self],

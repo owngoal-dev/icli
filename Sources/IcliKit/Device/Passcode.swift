@@ -2,8 +2,8 @@ import Foundation
 import IcliPrivate
 import IcliSystem
 
-// A fifth wrong passcode triggers iOS's one-minute delay; never make that attempt.
-public let passcodeFailureCeiling = 4
+// The fourth wrong passcode makes iOS wait a minute (Apple Platform Security; older systems wait after the fifth). Never make that attempt.
+public let passcodeFailureCeiling = 3
 public let defaultPasscodeFailureLimit = 3
 
 public enum PasscodeUnlockStatus: Int {
@@ -18,7 +18,10 @@ public enum PasscodeUnlockStatus: Int {
 
 public func passcodeStatus(ledger: PasscodeLedger = PasscodeLedger()) throws -> [String: Any] {
     var report = try keybagInfo()
-    let failures = try ledger.withLock { $0.failures }
+    let failures = try ledger.withLock { state -> Int in
+        state.startOver(lockState: report["lock_state"] as? Int, failedAttempts: report["failed_attempts"] as? Int)
+        return state.failures
+    }
     report.merge(["ledger_failures": failures, "ledger_path": ledger.path,
                   "attempts_remaining": attemptsRemaining(report, failures, defaultPasscodeFailureLimit),
                   "lock_screen": deviceLockStatusDict()]) { $1 }
@@ -37,6 +40,7 @@ public func unlockDevice(
     try ensure((1 ... passcodeFailureCeiling).contains(limit), "--max-failures must be between 1 and \(passcodeFailureCeiling)")
     return try ledger.withLock { state in
         let before = try keybagInfo(), lockState = before["lock_state"] as? Int
+        state.startOver(lockState: lockState, failedAttempts: before["failed_attempts"] as? Int)
         let remaining = attemptsRemaining(before, state.failures, limit)
         var report: [String: Any] = ["attempted": false, "ledger_path": ledger.path, "attempts_remaining": remaining]
         report["lock_state"] = before["lock_state"]
@@ -76,18 +80,22 @@ public func unlockDevice(
             report["attempts_remaining"] = attemptsRemaining(after, 0, limit)
             return answer(.unlocked, "The keybag is unlocked.")
         }
-        // Without the counter, assume it counted so a wrong passcode isn't retried.
-        let counted = (before["failed_attempts"] as? Int).flatMap { w in (after["failed_attempts"] as? Int).map { $0 > w } } ?? true
-        report["attempts_remaining"] = attemptsRemaining(after, state.failures + (counted ? 1 : 0), limit)
-        guard counted else {
-            return answer(.systemError, "The keybag returned \(code) without counting a failed attempt (is com.apple.keystore.device in the signature?). The passcode was not recorded.")
+        // MobileKeyBag answers -3 for a wrong passcode, -2 to a caller without the entitlement and -1 for the rest.
+        // Some devices don't count a wrong one. Without the counter, assume that it was wrong, so that it isn't retried.
+        let rejected = code == -3 || code != -2
+            && (before["failed_attempts"] as? Int).flatMap { w in (after["failed_attempts"] as? Int).map { $0 > w } } ?? true
+        report["attempts_remaining"] = attemptsRemaining(after, state.failures + (rejected ? 1 : 0), limit)
+        guard rejected else {
+            return answer(.systemError, "The keybag did not try the passcode (\(code)"
+                + (code == -2 ? ": com.apple.keystore.device is missing in the signature" : "") + "). It was not recorded.")
         }
         state.recordRejected(digest)
+        state.counted = (after["failed_attempts"] as? Int ?? 0) > 0
         return answer(.rejected, "The keybag rejected the passcode. It is recorded and will not be tried again.")
     }
 }
 
-private func keybagInfo() throws -> [String: Any] { try bridgeJSON(icli_keybag_info_json(), "keybag state") }
+func keybagInfo() throws -> [String: Any] { try bridgeJSON(icli_keybag_info_json(), "keybag state") }
 private func attemptsRemaining(_ keybag: [String: Any], _ ledgerFailures: Int, _ limit: Int) -> Int {
     max(0, limit - max(ledgerFailures, keybag["failed_attempts"] as? Int ?? 0))
 }

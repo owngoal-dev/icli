@@ -62,6 +62,7 @@ static NSString *const StatePath = @"/var/mobile/Library/Caches/icli-testhost/st
     dt.numberOfTapsRequired = 2; [gestures addGestureRecognizer:dt];
     UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressed:)];
     lp.minimumPressDuration = 0.4; [gestures addGestureRecognizer:lp];
+    [gestures addGestureRecognizer:[[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinched:)]];
     self.dragTarget = [self box:R(24, 470, 60, 60) color:UIColor.systemOrangeColor label:@"Drag target" id:@"drag.target"];
     [self.dragTarget addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)]];
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:R(24, 550, 360, 100)];
@@ -98,6 +99,11 @@ static NSString *const StatePath = @"/var/mobile/Library/Caches/icli-testhost/st
 - (void)increment:(id)s { (void)s; [self bump:@"counter"]; [self.input resignFirstResponder]; [self save]; }
 - (void)doubleTapped:(id)s { (void)s; [self bump:@"double_taps"]; [self save]; }
 - (void)longPressed:(UILongPressGestureRecognizer *)r { if (r.state == UIGestureRecognizerStateBegan) { [self bump:@"long_presses"]; [self save]; } }
+- (void)pinched:(UIPinchGestureRecognizer *)r {
+    if (r.state == UIGestureRecognizerStateBegan) [self bump:@"pinches"];
+    if (isfinite(r.scale)) self.state[@"pinch_scale"] = @(r.scale);
+    [self save];
+}
 - (void)toggleDelayed:(id)s { (void)s; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ self.delayed.hidden = !self.delayed.hidden; [self save]; }); }
 - (void)dragged:(UIPanGestureRecognizer *)r {
     if (r.state == UIGestureRecognizerStateBegan) self.dragStart = self.dragTarget.center;

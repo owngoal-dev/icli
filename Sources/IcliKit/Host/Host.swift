@@ -30,7 +30,8 @@ public func crashLogs(bundleID: String?) throws -> [String: Any] {
     let needles = [bundleID, appName].compactMap(\.self)
     var files: [(String, Date)] = []
     for dir in dirs {
-        for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where name.hasSuffix(".ips") || name.hasSuffix(".crash") {
+        // A report that is still being written has a name that begins with a dot, and gets another one.
+        for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where !name.hasPrefix(".") && (name.hasSuffix(".ips") || name.hasSuffix(".crash")) {
             if bundleID != nil, !needles.contains(where: { name.localizedCaseInsensitiveContains($0) }) { continue }
             let path = dir + "/" + name
             files.append((path, (try? fm.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast))

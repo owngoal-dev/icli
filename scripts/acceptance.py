@@ -4,7 +4,7 @@
 The TestHost is a separate, test-only app and is not shipped in icli packages.
 Results describe observed behavior; a command returning success is not an oracle.
 """
-import argparse, base64, hashlib, json, os, plistlib, re, shlex, struct, subprocess, sys, time, uuid, zlib
+import argparse, base64, hashlib, json, os, plistlib, re, shlex, struct, subprocess, sys, tempfile, time, uuid, zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
@@ -143,6 +143,21 @@ class Device:
     def open(self, action, wait=0, **kw): self.cli('url', 'open', 'icli-test://' + action, **kw); wait and time.sleep(wait)
     def fixture(self, action='reset'): self.cli('app', 'launch', BUNDLE); time.sleep(0.3); self.open(action, 0.3)
     def after(self, wait, *args, **kw): self.cli(*args, **kw); time.sleep(wait); return self.state()
+    def text_after(self, text, *args, **kw):
+        """Runs icli and gives TestHost time for `text`: the keyboard's first use on a new device is slow."""
+        self.cli(*args, **kw); return poll(self.state, 5, 0.25, pred=lambda s: s['text'] == text)
+    def paste(self, text):
+        """cmd+V. From iOS 16 on the system asks before an app may read what another one copied."""
+        self.cli('input', 'key', 'cmd+v')
+        def done():
+            if self.state()['text'] == text: return True
+            question = [e for e in self.cli('ui', 'tree', expected=None).get('elements', []) if e.get('system') and e['label'] == 'Allow Paste']
+            if question:
+                chk(self.cli('ui', 'at', str(question[0]['x']), str(question[0]['y']))['element'], label='Allow Paste', system=True)
+                self.cli('ui', 'tap', 'Allow Paste', '--match', 'exact')
+                self.observations.append('The system asked whether TestHost may paste; icli saw the question over the app and tapped Allow Paste.')
+            return False
+        poll(done, 10, 0.5); return self.state()
     def frontmost(self): return self.cli('app', 'frontmost')
     def running(self): return self.cli('app', 'running')['apps']
     def pids(self, name, **kw): return [p['pid'] for p in self.cli('proc', 'list', '--filter', name, **kw).get('processes', []) if p['name'] == name]
@@ -268,7 +283,8 @@ def probe_script(d):
 
 @case('ax_tree_and_tap', 'ax', ['ui tree', 'ui tap'], fixture=True)
 def ax_tree(d):
-    poll(lambda: d.cli('ui', 'tree', expected=None), 5, pred=lambda r: any(e.get('identifier') == 'counter.increment' for e in r.get('elements', [])), msg=lambda r: f'TestHost accessibility did not become ready: {r}')
+    # The first query after a restart turns accessibility on, and the app then loads it: one query can take 8 s.
+    poll(lambda: d.cli('ui', 'tree', expected=None), 20, pred=lambda r: any(e.get('identifier') == 'counter.increment' for e in r.get('elements', [])), msg=lambda r: f'TestHost accessibility did not become ready: {r}')
     tree = chk(d.cli('ui', 'tree'), source='ax')
     assert tree['count'] > 3 and any(e.get('label') == 'Increment' for e in tree['elements'])
     assert d.after(0.2, 'ui', 'tap', 'Increment', '--match', 'exact')['counter'] == 1
@@ -284,6 +300,12 @@ def ax_waits(d):
     for cmd, key, vis in (('wait', 'found', True), ('wait-gone', 'disappeared', False)):
         d.open('toggle'); assert d.cli('ui', cmd, 'Ready element', '--timeout', '4')[key] and bool(d.state()['delayed_visible']) is vis
     d.cli('ui', 'wait', 'Never appears', '--timeout', '0.2', expected=1)
+    # The switches icli turns on to read the elements go back also when a signal ends it.
+    switches = lambda: [d.cli('prefs', 'read', 'com.apple.Accessibility', key).get('value') or 0 for key in ('ApplicationAccessibilityEnabled', 'AutomationEnabled')]
+    if switches() != [0, 0]: return d.observations.append('Accessibility was on before the case, so it does not show whether icli turns it off after a signal.')
+    ended = d.run(f"{d.binary} ui wait 'Never appears' --timeout 20 >/dev/null 2>&1 & p=$!; sleep 2; {d.binary} prefs read com.apple.Accessibility AutomationEnabled; kill -TERM $p; wait $p; echo status $?").stdout
+    assert '"value" : 1' in ended and 'status 143' in ended, ended
+    assert switches() == [0, 0], 'icli left the accessibility switches on after SIGTERM'
 @case('touch_tap', 'gestures', ['screen tap'], fixture=True)
 def touch_tap(d): assert d.after(0.2, 'screen', 'tap', '100', '245')['counter'] == 1
 @case('touch_double_and_long', 'gestures', ['screen double-tap', 'screen long-press'], fixture=True)
@@ -334,13 +356,29 @@ def raw_touch_events(d):
     d.fail('hover 10 10', 'down 1.5 0.5 --normalized', 'down 99999 10', prefix=('screen', 'touch'))
     d.fail('[]', '[{"phase":"down","x":10}]', '[{"phase":"up","x":10,"y":10,"delay_ms":-1}]', prefix=('screen', 'touch-sequence', '--events'))
 
+@case('two_finger_touch', 'gestures', ['screen two-finger-touch'])
+def two_finger_touch(d):
+    touch = lambda phase, x1, x2, *a, **kw: d.cli('screen', 'two-finger-touch', phase, str(x1), '400', str(x2), '400', *a, **kw)
+    def body():
+        try:
+            down, screen = touch('down', 130, 170), d.cli('screen', 'info')
+            for finger, x in zip(down['fingers'], (130, 170)):
+                want = digitizer_point(screen, x, 400)
+                assert finger['x'] == x and abs(finger['digitizer_x'] - want[0]) < 1e-6 and abs(finger['digitizer_y'] - want[1]) < 1e-6, down
+            for step in range(10, 80, 10): touch('move', 130 - step, 170 + step)
+            touch('up', 60, 240); time.sleep(0.3); st = d.state()
+            assert st.get('pinches') == 1 and st['pinch_scale'] > 2 and 'long_presses' not in st, st
+        finally: touch('up', 60, 240, expected=None)
+    in_testhost(d, body)
+    d.fail('hover 10 10 20 20', 'down 0.5 0.5 1.5 0.5 --normalized', 'down 10 10 99999 10', prefix=('screen', 'two-finger-touch'))
+
 @case('unicode_input', 'input', ['input paste', 'input type', 'input key'], fixture='reset')
 def unicode_input(d):
     with focused(d):
-        assert (st := d.after(0.3, 'input', 'paste', 'AbC 123 !@# 中文 🌱'))['text'] == 'AbC 123 !@# 中文 🌱', st
+        assert (st := d.text_after('AbC 123 !@# 中文 🌱', 'input', 'paste', 'AbC 123 !@# 中文 🌱'))['text'] == 'AbC 123 !@# 中文 🌱', st
         d.cli('input', 'key', 'cmd+a')
         assert d.after(0.2, 'input', 'key', 'backspace')['text'] == ''
-        assert (st := d.after(0.3, 'input', 'type', 'XyZ!? 中文', '--delay-ms', '20'))['text'] == 'XyZ!? 中文', st
+        assert (st := d.text_after('XyZ!? 中文', 'input', 'type', 'XyZ!? 中文', '--delay-ms', '20'))['text'] == 'XyZ!? 中文', st
         assert d.after(0.2, 'input', 'key', 'enter')['text'].endswith('\n')
 
 @case('raw_hid_events', 'input', ['input hid'])
@@ -356,8 +394,18 @@ def raw_hid_events(d):
     vol = lambda: d.cli('device', 'volume', 'get')['volume']
     before = vol(); first, second = ('0xEA', '0xE9') if before >= 1 else ('0xE9', '0xEA')
     d.defer(d.cli, 'device', 'volume', 'set', str(before), expected=None)
-    hid('0x0C', first); time.sleep(0.4); assert vol() != before, f'volume stayed at {before}'
-    hid('12', second); time.sleep(0.4); assert abs(vol() - before) < 0.01
+    def press(usage):
+        """The key's lines in SpringBoard's log: it changes no volume on a device without an audio route."""
+        with ThreadPoolExecutor(1) as pool:
+            log = pool.submit(d.cli, 'log', 'syslog', '--seconds', '3', '--process', 'SpringBoard', '--message-contains', 'olume')
+            time.sleep(1.2); hid('0x0C' if usage == first else '12', usage); return ' '.join(e['message'] for e in log.result()['entries'])
+    said = press(first)
+    if vol() == before and 'only if the current route has volume control' in said:
+        assert 'volumeIncreasePress down:YES' in said or 'volumeDecreasePress down:YES' in said, said
+        d.observations.append('SpringBoard received the volume key and refused the change: this device has no audio route.')
+    else:
+        assert vol() != before, f'volume stayed at {before}'
+        press(second); assert abs(vol() - before) < 0.01
     d.fail('0 4', '7 0x10000', '7 zz', '7 4 --down --up', prefix=('input', 'hid'))
 
 @case('clipboard_roundtrip', 'input', ['clipboard get', 'clipboard set'])
@@ -368,7 +416,7 @@ def clipboard(d):
     for text in ('clipboard 中文 🌱', ''):
         cb('set', text); assert cb('get')['text'] == text and d.frontmost()['bundle_id'] == BUNDLE
         time.sleep(0.3); d.fixture()
-        with focused(d): assert d.after(0.3, 'input', 'key', 'cmd+v')['text'] == text
+        with focused(d): assert (st := d.paste(text))['text'] == text, st
 
 @case('clipboard_image_and_metadata', 'input', ['clipboard get', 'clipboard set'])
 def clipboard_image(d):
@@ -478,7 +526,12 @@ def install_ipa_container(d):
         finally: rem = apps('uninstall', bid, '--force')
         assert rem['method'] == 'container' and {ctr, data} <= set(rem['removed_containers']), rem
         app('info', bid, expected=1)
-        for p in (ctr, data): assert not d.test('-e', p, sudo=True), f'{p} still exists'
+        for p in (ctr, data):
+            if not d.test('-e', p, sudo=True): continue
+            # SpringBoard may write the picture of a launch only now, and makes the folder for it again.
+            left = [f for f in d.ok(['find', d.sh(p), '-type', 'f'], sudo=True).stdout.splitlines() if '/Library/SplashBoard/' not in f]
+            assert p == data and not left, f'{p} still exists: {left}'
+            d.rm(p, sudo=True, recursive=True); d.observations.append('SpringBoard wrote its launch picture into the data container after icli had removed it.')
     d.fixture()
 
 @case('crash_report_roundtrip', 'logs', ['log crashes', 'log crash'], fixture=True)
@@ -506,10 +559,77 @@ def home_power(d):
         if not pc and not awake(d.cli('screen', 'info', expected=None)): d.wake_until(3, 0.3)
     d.fixture()
 
+@case('lock_screen_unlock', 'controls', ['device unlock'], fixture=True)
+def lock_screen_unlock(d):
+    unlock = d.sub('device', 'unlock')
+    unlock('--timeout', '0.5', expected=1)
+    t0 = time.monotonic(); chk(unlock(), locked=False, screen_off=False, was_locked=False, was_screen_off=False)
+    d.observations.append(f'device unlock on a lit, unlocked device took {time.monotonic() - t0:.1f} s.')
+    if (pc := d.check_passcode('device unlock ran only on the unlocked device.')) is None: return
+    try:
+        assert d.cli('button', 'power')['screen_off'], 'button power returned before the screen was off'
+        poll(lambda: (i := d.cli('screen', 'info'))['screen_off'] and i['locked'], 5, msg='the device did not turn off and lock after button power')
+        if pc:
+            assert unlock(expected=2)['error'] == 'device_locked' and d.cli('screen', 'info')['locked']
+            return d.wait_unlocked('button power')
+        chk(unlock(), locked=False, screen_off=False, was_locked=True, was_screen_off=True)
+        assert awake(d.cli('screen', 'info'))
+    finally:
+        if not pc and not awake(d.cli('screen', 'info', expected=None)): d.wake_until(3, 0.3)
+    d.fixture(); assert d.frontmost()['bundle_id'] == BUNDLE
+
+@case('auto_lock', 'controls', ['device auto-lock get', 'device auto-lock set'])
+def auto_lock(d):
+    al, prefs, never = d.sub('device', 'auto-lock'), d.sub('prefs'), 2**31 - 1
+    orig = al('get'); assert orig['auto_lock_seconds'], orig
+    key, minimum = ('com.apple.springboard', 'SBMinimumLockscreenIdleTime'), orig['lock_screen_minimum_seconds']
+    d.defer(lambda: chk(al('get'), **orig))
+    d.defer(prefs, *(('delete', *key) if minimum is None else ('write', *key, str(minimum), '--type', 'int')), expected=None)
+    d.defer(al, 'set', 'never' if orig['never'] else str(orig['auto_lock_seconds']), expected=None)
+    for seconds in (60, 180): chk(al('set', str(seconds)), auto_lock_seconds=seconds, never=False); assert al('get')['auto_lock_seconds'] == seconds
+    for change, want in (('never', dict(auto_lock_seconds=never, never=True, lock_screen_minimum_seconds=never)),
+                         ('120', dict(auto_lock_seconds=120, never=False, lock_screen_minimum_seconds=None))):
+        chk(al('set', change), **want); chk(al('get'), **want)
+    d.fail('0', 'soon', str(2**31), prefix=('device', 'auto-lock', 'set')); assert al('get')['auto_lock_seconds'] == 120
+
+@case('accessibility_settings', 'controls', ['device accessibility get', 'device accessibility set'], fixture=True)
+def accessibility_settings(d):
+    ax, prefs = d.sub('device', 'accessibility'), d.sub('prefs')
+    orig = ax('get'); features = orig['features']
+    assert set(features) | set(orig['unavailable']) == {'voiceover', 'assistive_touch', 'switch_control', 'reduce_motion', 'full_keyboard_access', 'text_size'}, orig
+    if orig['unavailable']: d.observations.append(f'This system does not have {", ".join(orig["unavailable"])}.')
+    d.defer(lambda: chk(ax('get')['features'], **features))
+    asked = lambda: [e for e in d.cli('ui', 'tree', expected=None).get('elements', []) if e.get('system')]
+    def answer():
+        """On its first use VoiceOver explains its gestures (iOS 27.3), then asks whether it may send notifications.
+        Left there, either takes the touches of the next cases."""
+        for _ in range(2):
+            shown = asked()
+            buttons = sorted((e for e in shown if e['role'] == 'button'), key=lambda e: (e['y'], e['x']))
+            if len(buttons) not in (1, 2): return
+            d.cli('ui', 'tap', buttons[0]['label'], '--match', 'exact')
+            labels = [e['label'] for e in shown]
+            poll(asked, 5, 0.5, pred=lambda now: [e['label'] for e in now] != labels, msg=lambda now: f'the alert stays: {now}')
+            d.observations.append(f'VoiceOver showed "{labels[0]}"; the case answered {buttons[0]["label"]}.')
+            time.sleep(1.5)
+    if not asked(): d.defer(answer)
+    # The first use is confirmed on the user's behalf, so take that back too.
+    for key in (('com.apple.AssistiveTouch', 'AXSAssistiveTouchSwitchUsageConfirmedPreference'), ('com.apple.Accessibility', 'VoiceOverTouchUsageConfirmed')):
+        if not prefs('read', *key)['exists']: d.defer(prefs, 'delete', *key, expected=None)
+    for name, value in features.items():
+        other, back = ('ax2' if value != 'ax2' else 'l', value) if name == 'text_size' else (onoff(not value), onoff(value))
+        d.defer(ax, 'set', name, back, expected=None)
+        for want in (other, back):
+            stored = want if name == 'text_size' else want == 'on'
+            assert ax('set', name, want) == {'feature': name, 'value': stored} and ax('get')['features'][name] == stored
+    d.fail('zoom on', 'reduce_motion maybe', 'text_size huge', prefix=('device', 'accessibility', 'set'))
+
 @case('audio_buttons', 'controls', ['button volume-up', 'button volume-down', 'button mute'], fixture='audio-start')
 def audio_buttons(d):
-    assert d.state()['audio_playing']
     vget = lambda: d.cli('device', 'volume', 'get')
+    if not d.state()['audio_playing']:
+        # iOS 15 starts no sound on a virtual device without an audio device; later systems pretend to.
+        assert 0 <= vget()['volume'] <= 1; return d.observations.append('iOS let TestHost play no sound, so there was no active volume for the buttons to change.')
     d.defer(d.open, 'audio-stop'); d.defer(d.cli, 'device', 'volume', 'set', str(vget()['volume']))
     d.cli('device', 'volume', 'set', '0.5'); d.cli('button', 'volume-up')
     assert (inc := vget()['active_volume']) > 0.5, inc
@@ -524,6 +644,25 @@ def screenshot(d):
     native = d.cli('screen', 'shot', '--native-resolution', '--base64'); check_jpeg(native)
     assert native['width'] >= info['width'] and native['height'] >= info['height'] and abs(native['coordinate_scale'] - native['width'] / info['width']) < 0.01
     (ROOT / '.build/testhost.jpg').write_bytes(data)
+
+@case('display_reports', 'screen', ['device display modes', 'device display layout', 'device display metrics', 'device display capture', 'device display hardware', 'device input-devices'], fixture=True)
+def display_reports(d):
+    show, info = d.sub('device', 'display'), d.cli('screen', 'info')
+    modes = show('modes'); assert modes['count'] == len(modes['displays']) > 0 and any(row.get('name') and row.get('current_mode') for row in modes['displays']), modes
+    layout = show('layout')
+    if layout['missing_methods']: d.observations.append(f'This system lacks {layout["missing_methods"]}.')
+    main = chk(layout['monitors'][0], geometry_available=True); assert len(layout['monitors']) == 1 and layout['cadisplays'], layout
+    metrics = chk(show('metrics'), display_id=main['display_id'], bounds=main['bounds'], reference_bounds=main['reference_bounds'], point_scale=info['scale'])
+    size = lambda r: sorted((r['width'], r['height']))
+    assert size(metrics['reference_bounds']) == size(info), (metrics, info)
+    shot = show('capture', '--base64'); png = base64.b64decode(shot['data'])
+    assert 'path' not in shot and len(png) == shot['bytes'] and decode_png(png) == (shot['width'], shot['height']), {**shot, 'data': None}
+    native = d.cli('screen', 'shot', '--native-resolution'); d.defer(d.rm, native['path'], sudo=True); assert size(native) == size(shot), native
+    (ROOT / '.build/testhost-display.png').write_bytes(png)
+    path = tmp('display', '.png'); d.defer(d.rm, path, sudo=True); assert show('capture', '--output', path)['path'] == path and d.b64read(path).startswith(b'\x89PNG')
+    hardware, devices = show('hardware'), d.cli('device', 'input-devices')
+    assert hardware['count'] == len(hardware['displays']) > 0 and all(row['class'] for row in hardware['displays']), hardware
+    assert devices['count'] >= len(devices['devices']) > 0 and any(row['properties'] for row in devices['devices']), devices
 
 @case('raster_ocr_and_description', 'screen', ['screen ocr', 'screen describe'], fixture=True)
 def raster_ocr(d):
@@ -562,7 +701,9 @@ def unified_log(d):
 def extended_files(d):
     p = '/tmp/icli-acceptance/sample.plist'
     d.cli('fs', 'write', p, plistlib.dumps({'name': 'icli', 'count': 3}).decode())
-    assert p in d.cli('fs', 'find', '/tmp/icli-acceptance', '.plist')['matches'] and d.cli('fs', 'plist', p)['plist'] == {'name': 'icli', 'count': 3}
+    found = chk(d.cli('fs', 'find', '/tmp/icli-acceptance', '.plist'), truncated=False)
+    assert p in found['matches'] and d.cli('fs', 'plist', p)['plist'] == {'name': 'icli', 'count': 3}
+    assert len(chk(d.cli('fs', 'find', '/System/Library', 'a'), truncated=True)['matches']) == 500
 
 @case('filesystem_maintenance', 'runtime', ['fs mkdir', 'fs rm', 'fs link', 'fs chmod', 'fs chown', 'fs copy', 'fs move', 'fs plist-set'])
 def filesystem_maintenance(d):
@@ -586,6 +727,37 @@ def filesystem_maintenance(d):
     fs('rm', link, '--force'); assert d.test('-f', moved); fs('rm', folder, '--recursive', '--force')
     assert not d.test('-e', folder) and not fs('rm', folder, '--force')['removed']
 
+@case('process_usage', 'runtime', ['proc list'], fixture=True)
+def process_usage(d):
+    rows = d.cli('proc', 'list', sudo=True)['processes']; by_pid = {r['pid']: r for r in rows}
+    assert all({'pid', 'name', 'executable', 'ppid', 'uid'} <= set(r) for r in rows), rows[:3]
+    chk(by_pid[1], name='launchd', ppid=0, uid=0)
+    host = next(r for r in rows if r['name'] == 'IcliTestHost'); chk(host, ppid=1, uid=501)
+    assert host['cpu_seconds'] > 0 and host['age_seconds'] > 0 and min(host['footprint_bytes'], host['resident_bytes']) > 1 << 20, host
+    later = next(r for r in d.cli('proc', 'list', '--filter', 'IcliTestHost')['processes'] if r['pid'] == host['pid'])
+    assert later['cpu_seconds'] >= host['cpu_seconds'] and later['age_seconds'] > host['age_seconds'], (host, later)
+
+@case('files_app', 'runtime', ['fs save-to-files'])
+def files_app(d):
+    save, src, folder = d.sub('fs', 'save-to-files', sudo=True), tmp('files', '.txt'), f'icli-acceptance-{uuid.uuid4().hex[:8]}'
+    d.b64write(src, (data := 'Files 中文'.encode())); d.defer(d.rm, src, sudo=True)
+    if (first := save(src, '--folder', folder, '--name', 'note.txt', expected=None)).get('error') == 'unavailable':
+        d.cli('app', 'launch', 'com.apple.DocumentsApp'); time.sleep(3); d.cli('button', 'home')
+        d.observations.append('The Files app had made no storage yet, so it was opened once.'); first = save(src, '--folder', folder, '--name', 'note.txt')
+    path = first['path']; assert path.endswith(f'/File Provider Storage/{folder}/note.txt'), first
+    d.defer(d.rm, path.rsplit('/', 1)[0], sudo=True, recursive=True, check=True)
+    chk(save(src, '--folder', folder, '--name', 'note.txt'), name='note 2.txt', folder=folder)
+    for p, want in ((path, '501:501:644'), (path.replace('note.txt', 'note 2.txt'), '501:501:644'), (path.rsplit('/', 1)[0], '501:501:755')):
+        assert d.stat('%u:%g:%a', p, sudo=True) == want, p
+    assert d.b64read(path, sudo=True) == data and d.b64read(src) == data
+    assert len(d.cli('fs', 'ls', path.rsplit('/', 1)[0], sudo=True)['entries']) == 2
+    d.fail(f'{src} --name a/b', f'{src} --folder ..', '/tmp', prefix=('fs', 'save-to-files'), sudo=True)
+    # mobile can put a link there; root must not write or change anything behind it.
+    storage, behind, link = path.rsplit('/', 2)[0], tmp('files-behind'), folder + '-link'
+    d.ok(['mkdir', '-m', '700', d.sh(behind)], sudo=True); d.defer(d.rm, behind, storage + '/' + link, sudo=True, recursive=True)
+    d.ok(['ln', '-s', d.sh(behind), d.sh(storage + '/' + link)], sudo=True); assert d.test('-d', storage + '/' + link, sudo=True), 'the link leads nowhere'
+    save(src, '--folder', link, expected=1); assert d.stat('%u:%a', behind, sudo=True) == '0:700' and d.ok(['ls', '-A', d.sh(behind)], sudo=True).stdout == ''
+
 @case('extended_app_metadata', 'apps', ['app search', 'app open', 'app handlers', 'app schemes', 'app binary', 'app data', 'proc list'], fixture=True)
 def extended_apps(d):
     app = d.sub('app')
@@ -594,6 +766,10 @@ def extended_apps(d):
     assert BUNDLE in json.dumps(app('handlers', 'icli-test://reset')) and 'icli-test' in app('schemes')['schemes'][BUNDLE]
     assert chk(app('binary', BUNDLE), encrypted=False)['executable'].endswith('IcliTestHost')
     chk(app('data', BUNDLE), bundle_id=BUNDLE); assert any(pid > 0 for pid in d.pids('IcliTestHost'))
+    # A URL no app declares, given to an app by name: the system opens the app, or icli says why it did not.
+    app('open', 'prefs:root=General', '--bundle', 'com.apple.Preferences'); d.defer(d.fixture)
+    poll(d.frontmost, 5, pred=lambda front: front['bundle_id'] == 'com.apple.Preferences', msg='Settings did not open the URL it was given')
+    assert 'no.such.app did not open' in app('open', 'icli-test://reset', '--bundle', 'no.such.app', expected=1)['message']
 
 @case('rotation_and_lock', 'controls', ['device rotation get', 'device rotation set', 'device rotation lock get', 'device rotation lock set'], fixture=True)
 def rotation(d):
@@ -664,10 +840,14 @@ def location_simulation(d):
     try: before, off_exit = loc('get', '--timeout', '5', expected=None), d.trace[-1]['exit']
     finally: redact(d.trace[priv:])
     if before.get('message') == 'Location Services are turned off':
-        d.observations.append('Location Services are turned off on this device, so only the refusal was tested; turn them on in Settings > Privacy for the full round trip.')
         t0 = time.monotonic()
         assert loc('set', '-33.861234', '151.209876', expected=off_exit) == {'error': before['error'], 'message': before['message']}
-        assert time.monotonic() - t0 < 5, 'location set did not fail fast with Location Services off'; return
+        assert time.monotonic() - t0 < 5, 'location set did not fail fast with Location Services off'
+        loc('services', 'set', 'on'); d.defer(loc, 'services', 'set', 'off', expected=None)
+        d.observations.append('Location Services were turned off on this device; the case turned them on for the round trip and off again.')
+        priv = len(d.trace)
+        try: before = loc('get', '--timeout', '5', expected=None)
+        finally: redact(d.trace[priv:])
     real = None if before.get('error') or before['simulated'] else (before['latitude'], before['longitude'])
     try:
         first, second = (-33.861234, 151.209876), (48.851234, 2.351234)
@@ -686,6 +866,15 @@ def location_simulation(d):
             priv = len(d.trace); d.run([d.binary, 'location', 'set', *map(str, real), '--horizontal-accuracy', '30']); redact(d.trace[priv:])
         loc('clear')
     if real: d.observations.append('The real location was handed back before the final clear.')
+
+@case('location_services_switch', 'location', ['location services get', 'location services set'])
+def location_services_switch(d):
+    sw = d.sub('location', 'services'); orig = sw('get')['enabled']
+    d.defer(lambda: chk(sw('get'), enabled=orig)); d.defer(sw, 'set', onoff(orig), expected=None)
+    for want in (not orig, orig):
+        assert sw('set', onoff(want)) == {'enabled': want} == sw('get')
+        if not want: assert d.cli('location', 'get', expected=1)['message'] == 'Location Services are turned off'
+    sw('set', 'maybe', expected=1)
 
 @case('package_commands', 'packages', ['pkg list', 'pkg install', 'pkg remove', 'pkg tweaks', 'pkg status'])
 def packages(d):
@@ -728,21 +917,29 @@ def launchd_services(d):
     plist, folder = d.jb(f'/Library/LaunchDaemons/{label}.plist'), tmp('daemons')
     chk(svc('status', label), enabled=True, loaded=False, running=False)
     svc('status', 'bad label!', expected=1); svcs('load', '/tmp/icli-no-such-daemon.plist', expected=1)
-    d.cli('fs', 'write', '/tmp/icli-daemon.plist', plistlib.dumps({'Label': label, 'ProgramArguments': [d.jb('/usr/bin/sleep'), '3600'], 'KeepAlive': True, 'RunAtLoad': True}).decode())
+    job = {'Label': label, 'ProgramArguments': [d.jb('/usr/bin/sleep'), '3600'], 'KeepAlive': True, 'RunAtLoad': True}
+    d.cli('fs', 'write', '/tmp/icli-daemon.plist', plistlib.dumps(job).decode())
     staged, target, copies = d.sh('/tmp/icli-daemon.plist'), d.sh(plist), d.sh(folder)
     d.ok(['sh', '-c', f'cp {staged} {target} && chown root:wheel {target} && chmod 644 {target} && mkdir -p {copies} && cp {target} {copies}/'], sudo=True)
     try:
         chk(svc('paths', plist)['plists'][0]['paths'][0], launchd=d.jb('/usr/bin/sleep'), exists=True)
+        chk(svcs('bootout', plist), verified=True, unchanged=True)  # The first install does this before anything is loaded.
         loaded = chk(svcs('bootstrap', plist), verified=True)
         assert loaded['services'][0]['label'] == label and ('patched' in loaded) == (d.layout == 'roothide'), loaded
         time.sleep(1); st = chk(svc('status', label), loaded=True, running=True, program=d.jb('/usr/bin/sleep'))
-        assert st['pid'] > 0 and st['pid'] in d.pids('sleep'), 'launchd pid is not a live process'
+        # launchd names the pid before the program has replaced its own helper in it.
+        assert st['pid'] > 0; poll(lambda: d.pids('sleep'), 15, 0.5, pred=lambda pids: st['pid'] in pids, msg=lambda pids: f"launchd pid {st['pid']} is not a live process: {pids}")
         assert svc('list', label)['pid'] == st['pid'] and any(r['label'] == label for r in svc('list')['services'])
         assert label in chk(svc('print', label), label=label)['description'] and isinstance(svc('print-disabled')['disabled'], dict)
         svcs('kill', 'TERM', label)
         # KeepAlive waits out launchd's 10 s minimum runtime before restarting.
         ks = poll(lambda: svc('status', label), 15, 1, pred=lambda s: s['running'], sleep_first=True)
         assert ks['running'] and ks['pid'] != st['pid'], ks
+        # A service of the system, which starts again when it is next needed; a signal it ignores by default.
+        system = next(r for r in svc('list')['services'] if r['label'] == 'com.apple.cfprefsd.xpc.daemon' and r.get('pid', 0) > 0)
+        chk(sent := svcs('kill', 'WINCH', system['label']), accepted=True, signal=28, unchanged=False); assert svc('status', system['label'])['pid'] == system['pid']
+        assert sent['method'] in ('launchd', 'kill') and 'not permitted' not in sent['message'], sent
+        svcs('kill', 'WINCH', 'dev.owngoal.icli.no-such-service', expected=1)
         assert svcs('stop', label)['accepted'] is True; time.sleep(1); assert svcs('start', label)['accepted'] is True
         ek = 'ICLI_ACCEPTANCE_' + uuid.uuid4().hex.upper()
         for fn, a, w in (
@@ -756,12 +953,33 @@ def launchd_services(d):
         refused_unprivileged(d, 'svc', 'disable', label)
         assert svcs('remove', label)['accepted'] is True; time.sleep(0.5); chk(svc('status', label), loaded=False, running=False)
         assert st['pid'] not in d.pids('sleep'), 'daemon process survived unload'
+        chk(svcs('remove', label), accepted=True, unchanged=True)  # Maintainer scripts call it again until nothing is loaded.
         assert svcs('bootstrap', plist)['verified'] is True
         assert chk(svcs('bootout', plist), verified=True, errors={})['services'][0]['loaded'] is False and svcs('unload', plist)['unchanged'] is True
         assert chk(svcs('load', folder), verified=True)['services'][0]['path'] == f'{folder}/{label}.plist'
         time.sleep(1); assert svc('status', label)['running'] is True and svcs('unload', folder)['verified'] is True
-    finally: svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
+        # They also enter the folder and name the file alone, and take exit 0 of bootout to mean that the old job is gone.
+        def inside(*a): return d.run(['sh', '-c', 'cd "$1" && shift && exec "$@"', 'sh', copies, d.binary, 'svc', *a], sudo=True)
+        svcs('disable', label); r = inside('load', '--enable', f'{label}.plist'); assert r.returncode == 0, r.stdout + r.stderr
+        assert json.loads(r.stdout)['services'][0]['path'].endswith(f'/{label}.plist'); chk(svc('status', label), loaded=True, enabled=True)
+        for name in (plist, f'./{label}.plist', f'{label}.plist'):  # The first is another file with the same label.
+            r = inside('bootout', name); assert (r.returncode == 0) == (svc('status', label)['loaded'] is False), (name, r.stdout + r.stderr)
+        assert r.returncode == 0 and inside('bootout', 'no-such.plist').returncode != 0, r.stdout + r.stderr
+        # A job in the system's domain alone. With a user in front, a shell is in the user's domain and launchd does not find the job from there.
+        d.cli('fs', 'write', '/tmp/icli-daemon.plist', plistlib.dumps({**job, 'LimitLoadToSessionType': 'System'}).decode())
+        d.ok(['sh', '-c', f'cat {staged} > {target}'], sudo=True)
+        for a in (('remove', label), ('bootout', plist), ('unload', plist)):
+            chk(svcs('bootstrap', plist), verified=True); chk(svc('status', label), loaded=True, domains=['system']); assert svcs('load', plist)['unchanged'] is True
+            svcs(*a); assert poll(lambda: svc('status', label), 5, 0.5, pred=lambda s: not s['loaded'])['loaded'] is False, a
+    finally: svcs('enable', label, expected=None); svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
     assert svc('status', label)['loaded'] is False
+
+@case('shutdown_refusals', 'system', ['device shutdown'])
+def shutdown_refusals(d):
+    boot = d.cli('device', 'info')['boot_session_uuid']
+    assert d.cli('device', 'shutdown', sudo=True, expected=1)['error'] == 'force_required'; refused_unprivileged(d, 'device', 'shutdown', '--force')
+    time.sleep(3); assert d.cli('device', 'info')['boot_session_uuid'] == boot
+    d.observations.append('device shutdown was only refused: a device that is shut down does not come back by itself.')
 
 @case('launchd_kickstart_upgrade', 'system', ['svc kickstart'])
 def launchd_kickstart_upgrade(d):
@@ -824,13 +1042,24 @@ def app_refresh(d):
 
 @case('app_network_policy', 'apps', ['app network get', 'app network repair'])
 def app_network(d):
-    net = d.sub('app', 'network'); before = net('get', BUNDLE)
+    net = d.sub('app', 'network')
+    if not d.cli('svc', 'status', 'com.apple.CommCenter')['loaded']:
+        assert 'CoreTelephony' in net('get', BUNDLE, expected=1)['message']; return d.observations.append('CommCenter, which keeps the network policy of apps, does not run on this device.')
+    # On a virtual device without a modem CommCenter of iOS 27.3 answers both requests with EAGAIN, 35 in the POSIX domain (1).
+    refused = f'(status {35 << 32 | 1})'
+    if refused in (before := net('get', BUNDLE, expected=None)).get('message', ''):
+        for command in ('get', 'repair'): assert refused in net(command, BUNDLE, sudo=True, expected=1)['message']
+        return d.observations.append('CommCenter answers EAGAIN: this device has no network policy service. icli reports that; app network repair was not tested.')
     assert before['bundle_id'] == BUNDLE and isinstance(before['allowed'], bool) and 'kCTWiFiDataUsagePolicy' in before['policy'], before
     chk(net('repair', BUNDLE, sudo=True), allowed=True, changed=not before['allowed'])
     pol = net('get', BUNDLE)['policy']
     assert pol['kCTCellularDataUsagePolicy'] == pol['kCTWiFiDataUsagePolicy'] == 'kCTCellularDataUsagePolicyAlwaysAllow'
     net('get', 'not a bundle id', expected=1); d.fixture(); d.open('network-probe')
     assert d.state()['network_bytes'] > 0, 'TestHost could not use the network after the repair'
+    # The probe can make iOS ask about the local network. Left there, the question takes the touches of whatever runs next.
+    asked = lambda: [e['label'] for e in d.cli('ui', 'tree', expected=None).get('elements', []) if e.get('system') and e['role'] == 'button']
+    if yes := next((label for label in poll(asked, 3, 0.5) if label in ('OK', 'Allow')), None):
+        d.cli('ui', 'tap', yes, '--match', 'exact'); poll(asked, 5, 0.5, pred=lambda shown: not shown, msg=lambda shown: f'the question stays: {shown}')
 
 @case('system_apps_visibility', 'system', ['sb system-apps get', 'sb system-apps set'])
 def system_apps(d):
@@ -903,6 +1132,21 @@ def preferences_roundtrip(d):
     disk = d.cli('fs', 'plist', SB_PLIST, sudo=True)['plist']
     assert len(set(disk) & set(sb['values'])) >= len(disk) // 2, 'com.apple.springboard does not match its plist'
 
+@case('passcode_commands', 'system', ['device passcode status', 'device passcode unlock', 'device passcode forget'])
+def passcode_commands(d):
+    pc = d.sub('device', 'passcode')
+    before = pc('status'); assert before['ledger_path'].startswith('/') and before['attempts_remaining'] >= 0, before
+    assert d.run([d.binary, 'device', 'passcode', 'unlock', '--passcode-stdin', '--passcode-file', '/dev/null']).returncode != 0
+    pc('unlock', expected=1); pc('unlock', '--passcode-file', '/tmp/icli-no-such-passcode', expected=1)
+    pc('unlock', '--passcode-stdin', input='\n', expected=1); pc('unlock', '--passcode-stdin', '--max-failures', '0', input='0\n', expected=1)
+    # The keybag is unlocked while the screen is, so no attempt is ever made and no failure counted.
+    assert awake(d.cli('screen', 'info')), 'the device is locked; this case never tries a passcode'
+    r = chk(pc('unlock', '--passcode-stdin', '--check', input='icli-acceptance\n'), attempted=False, already_unlocked=True, result='unlocked', status=0)
+    assert 'icli-acceptance' not in json.dumps(r)
+    chk(pc('forget', expected=1), error='force_required')
+    if before['ledger_failures']: return d.observations.append('The ledger holds rejected passcodes of this device, so `device passcode forget` was refused without --force and not run.')
+    chk(pc('forget', '--force'), cleared=0); chk(pc('status'), ledger_failures=0)
+
 @case('account_password', 'system', ['account set-password'])
 def account_password(d):
     pw = d.password if d.user == 'mobile' else d.env.get('ICLI_MOBILE_PASSWORD', '')
@@ -912,6 +1156,8 @@ def account_password(d):
     login = lambda secret, cmd='id -u', inp=None: d.ssh(cmd, user='mobile', prefix=['sshpass', '-e'], extra=('-o', 'NumberOfPasswordPrompts=1', '-o', 'PubkeyAuthentication=no'), env=dict(d.env, SSHPASS=secret), input=inp or '', capture_output=True, text=True, timeout=60)
     first = login(pw); assert first.returncode == 0 and first.stdout.strip() == '501', 'mobile does not log in with the password the case would restore: ' + first.stderr
     snap = d.run(['sh', '-c', grep_pw], sudo=True); before = snap.stdout.strip(); snap.icli_trace['stdout'] = '<redacted account hash>'
+    setuid = 'nosuid' not in login(pw, 'sudo -n true').stderr
+    if not setuid: d.observations.append('The bootstrap is on a volume that ignores setuid, so sudo works for nobody here; the new password was checked by sshd alone.')
     des = re.fullmatch(r'[./0-9A-Za-z]{13}', before) is not None  # Stock iOS uses 13-char DES; Procursus uses sha512-crypt.
     assert before.startswith('$6$') or des, 'expected a sha512-crypt or DES hash for mobile'
     refused_unprivileged(d, 'account', 'set-password', 'mobile', input=pw + '\n')
@@ -925,9 +1171,13 @@ def account_password(d):
     restored = None
     try:
         changed = chk(change(pw, temporary), user='mobile', spwd_db_records=3, scheme='sha512crypt')
-        check = login(temporary, f'sudo -S -p "" sh -c "id -u; {grep_pw}"', temporary + '\n')
-        assert check.returncode == 0 and check.stdout.splitlines()[0] == '0', 'new password rejected by sshd or sudo: ' + check.stderr
-        stored = check.stdout.splitlines()[1]
+        if setuid:
+            check = login(temporary, f'sudo -S -p "" sh -c "id -u; {grep_pw}"', temporary + '\n')
+            assert check.returncode == 0 and check.stdout.splitlines()[0] == '0', 'new password rejected by sshd or sudo: ' + check.stderr
+            stored = check.stdout.splitlines()[1]
+        else:
+            check = login(temporary); assert check.returncode == 0 and check.stdout.strip() == '501', 'new password rejected by sshd: ' + check.stderr
+            read = d.run(['sh', '-c', grep_pw], sudo=True); stored = read.stdout.strip(); read.icli_trace['stdout'] = '<redacted account hash>'
         assert stored != before and re.fullmatch(r'\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}', stored) and stored.split('$')[2] == changed['salt'], 'stored hash is not the sha512-crypt set-password reported'
         assert temporary not in json.dumps(d.trace), 'password leaked into the trace'
     finally:
@@ -958,13 +1208,15 @@ def environment(d):
 def boot_logo(d):
     mark, out = tmp('mark', '.jpg'), tmp('bootlogo', '.jp2'); d.defer(d.rm, mark, out)
     d.cli('screen', 'shot', '--output', mark); sc = d.cli('screen', 'info')
-    short, long = sorted((round(sc['width'] * sc['scale']), round(sc['height'] * sc['scale'])))
+    # The boot logo has the panel's pixels. These two phones draw at 1125 x 2436 and scale down to theirs.
+    scale, (short, long) = sc['scale'], sorted((round(sc['width'] * sc['scale']), round(sc['height'] * sc['scale'])))
+    if d.cli('device', 'info')['model'] in ('iPhone13,1', 'iPhone14,4'): scale, short, long = 2.88, 1080, 2340
     for dark in (True, False):
         r = chk(d.cli('device', 'bootlogo', '--mark', mark, '--output', out, *(['--dark'] if dark else [])), format='public.jpeg-2000', width=short, height=long)
-        assert r['bytes'] > 1000 and max(r['mark_pixels']) == round(128 * sc['scale']), r
+        assert r['bytes'] > 1000 and max(r['mark_pixels']) == round(128 * scale), r
         assert (head := d.b64read(out, '--limit', '12')) == b'\x00\x00\x00\x0cjP  \r\n\x87\n', head
     custom = chk(d.cli('device', 'bootlogo', '--mark', mark, '--output', out, '--width', '640', '--height', '480', '--mark-points', '64'), width=640, height=480)
-    assert max(custom['mark_pixels']) == round(64 * sc['scale']), custom
+    assert max(custom['mark_pixels']) == round(64 * scale), custom
     d.cli('device', 'bootlogo', '--mark', '/tmp/icli-no-mark.png', '--output', out, expected=1)
 
 def wait_for_reconnect(d, seconds):
@@ -1000,6 +1252,11 @@ def userspace_reboot(d):
     wait_usable(d, max(120, d.unlock_wait())); assert d.cli('env')['platform_binary'] is True
     pids_after = svc_pids(); assert all(pids_after[n] != pids_before[n] for n in names), (pids_before, pids_after)
     d.observations.append(f'Userspace restart replaced system and UI services: {pids_before} -> {pids_after}; kernel boot time and boot session UUID remained unchanged.')
+    if d.run([d.binary, 'app', 'launch', BUNDLE]).returncode:
+        chk(d.cli('app', 'launch', 'com.apple.Preferences'), frontmost=True)
+        # iOS 15 and 16 forget the apps outside their own folders here; a jailbreak registers them again, a bare test system does not.
+        d.cli('app', 'register', d.jb('/Applications/IcliTestHost.app'), sudo=True)
+        d.observations.append('SpringBoard no longer knew TestHost after the userspace restart; `app register` brought it back.')
     d.fixture(); assert d.frontmost()['bundle_id'] == BUNDLE
 
 @case('device_reboot', 'reboot', ['device reboot'])
@@ -1046,6 +1303,43 @@ def keychain(d):
     finally: kc('delete', *sel, '--force')
     assert kc('list', *sel)['count'] == 0; kc('get', *sel, expected=1)
 
+@case('trusted_roots', 'security', ['sec ca list', 'sec ca install', 'sec ca remove'])
+def trusted_roots(d):
+    ca, subject, path = d.sub('sec', 'ca', sudo=True), 'icli acceptance ' + uuid.uuid4().hex[:8], tmp('ca', '.pem')
+    with tempfile.TemporaryDirectory() as work:  # The key goes with the folder, so nothing can ever be signed with this root.
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=' + subject,
+                        '-keyout', work + '/key.pem', '-out', work + '/ca.pem'], check=True, capture_output=True)
+        pem = Path(work, 'ca.pem').read_text()
+    digest = sha(base64.b64decode(''.join(pem.split('-----')[2].split())))
+    anchors = lambda: sorted(ca('list')['anchors'], key=lambda a: a['sha256'])
+    d.defer(d.rm, path, path + '.bad'); d.b64write(path, pem.encode()); d.b64write(path + '.bad', pem.replace('CERTIFICATE', 'NOTHING').encode())
+    before = anchors(); after = sorted([*before, {'sha256': digest, 'subject': subject}], key=lambda a: a['sha256'])
+    d.defer(ca, 'remove', digest, '--force', expected=None)
+    chk(ca('install', path), sha256=digest, subject=subject, domain='user'); assert anchors() == after
+    chk(ca('install', '-', input=pem), sha256=digest); assert anchors() == after, 'installing it again changed the list'
+    admin = ca('install', path, '--admin', expected=None)
+    if admin.get('error') == 'unavailable': d.observations.append('This system has no admin trust domain: ' + admin['message'])
+    else: chk(admin, sha256=digest, domain='admin'); assert anchors() == after
+    assert ca('remove', digest, expected=1)['error'] == 'force_required' and anchors() == after
+    chk(ca('remove', digest, '--force'), removed=True, sha256=digest); assert anchors() == before
+    d.fail(('remove', digest, '--force'), ('remove', 'zz', '--force'), ('install', path + '.bad'), ('install', path + '.missing'), prefix=('sec', 'ca'), sudo=True)
+    assert anchors() == before
+
+@case('apfs_snapshots', 'system', ['fs snapshots list', 'fs snapshots delete'])
+def apfs_snapshots(d):
+    snaps, name = d.sub('fs', 'snapshots', sudo=True), 'orig-fs.disabled.rn-icli-acceptance-' + uuid.uuid4().hex
+    before = chk(snaps('list'), mount='/'); assert all(isinstance(n, str) and n for n in before['snapshots']), before
+    assert isinstance(snaps('list', '--mount', '/private/var')['snapshots'], list)
+    assert snaps('delete', '--name', name, expected=1)['error'] == 'force_required'
+    # A deleted snapshot cannot be put back, so the kernel is asked for one that does not exist.
+    rest = dict(before=before['snapshots'], after=before['snapshots'], deleted=[], remaining=[])
+    chk(snaps('delete', '--name', name, '--force'), already_deleted=[name], **rest)
+    chk(snaps('delete', '--prefix', name, '--force'), already_deleted=[], **rest)
+    d.fail(('--name', 'com.apple.os.update-' + name), ('--prefix', 'com.apple.'), ('--name', name, '--prefix', name), ('--name', name, '--mount', 'private/var'),
+           ('--name', name, '--mount', '/no/such/folder'), prefix=('fs', 'snapshots', 'delete', '--force'), sudo=True)
+    assert snaps('list') == before
+    d.observations.append('No snapshot was deleted: the deletion was checked with a name that does not exist.')
+
 @case('system_inspection', 'runtime', ['device network', 'device ioreg', 'sec ssl-killswitch'])
 def system_inspection(d):
     assert any('127.0.0.1' in v for v in d.cli('device', 'network')['addresses'])
@@ -1088,6 +1382,59 @@ def network_capture(d):
     assert res['bytes'] > 24 and res['interface'] == 'lo0'
     assert 54321 in udp_ports(d.b64read(res['path'], sudo=True)), 'no UDP packet for port 54321 in the capture'
 
+@case('network_ipv4', 'network', ['net ipv4 get', 'net ipv4 set manual', 'net ipv4 set dhcp'])
+def network_ipv4(d):
+    ip, ips = d.sub('net', 'ipv4'), d.sub('net', 'ipv4', 'set', sudo=True)
+    fields = lambda a, m, r, *dns: ('--address', a, '--subnet-mask', m, '--router', r, *(x for s in dns for x in ('--dns', s)))
+    d.fail(('get', '--interface', 'en0;x'), ('get', '--interface', 'icli99'), ('set', 'dhcp', '--interface', 'icli99'), ('set', 'manual', *fields('192.0.2', '255.255.255.0', '192.0.2.1')),
+           ('set', 'manual', *fields('192.0.2.7', '255.0.255.0', '192.0.2.1')), ('set', 'manual', *fields('192.0.2.7', '255.255.255.0', '192.0.2.1', '::1')), prefix=('net', 'ipv4'), sudo=True)
+    before = ip('get', expected=None); active = before.get('active', {})
+    if before.get('method') != 'dhcp' or not all(active.get(k) for k in ('address', 'subnet_mask', 'router')):
+        return d.observations.append(f'en0 has no address from DHCP that a fixed one could repeat, so its settings were not changed: {before}')
+    assert before['managed'] is False, before
+    assert any(a == 'en0 ' + active['address'] for a in d.cli('device', 'network')['addresses']), active
+    def settled(what, pred):  # The interface takes its address anew, which can end the connection that carries an answer.
+        def look():
+            try: return ip('get', expected=None)
+            except (AssertionError, subprocess.TimeoutExpired): return {}
+        return poll(look, 60, 1, pred=lambda r: pred(r) and r.get('active', {}).get('address') == active['address'], msg=lambda r: f'en0 did not settle on {what}: {r}')
+    def change(*args):
+        try: return ips(*args, expected=None)
+        except (AssertionError, subprocess.TimeoutExpired): d.observations.append(f'The connection ended during net ipv4 set {args[0]}; the settings were read back.')
+    def back(): change('dhcp'); return settled('DHCP', lambda r: r.get('method') == 'dhcp')
+    d.defer(back)
+    # The address it has already, so that the device stays where it is.
+    change('manual', *fields(active['address'], active['subnet_mask'], active['router'], *active['dns']))
+    now = settled('a fixed address', lambda r: r.get('method') == 'manual')
+    chk(now, managed=True, service=before['service'], dns=active['dns'], **{k: active[k] for k in ('address', 'subnet_mask', 'router')})
+    after = back()
+    assert {k: v for k, v in after.items() if k != 'active'} == {k: v for k, v in before.items() if k != 'active'}, (before, after)
+    assert chk(ips('dhcp'), changed=False)['method'] == 'dhcp'
+
+@case('local_host_name', 'network', ['net hostname get', 'net hostname set'])
+def local_host_name(d):
+    get, put = d.sub('net', 'hostname', 'get'), d.sub('net', 'hostname', 'set', sudo=True)
+    d.fail(('bad_name',), ('bad.name',), ('bad-',), ('x' * 64,), (), ('name', '--restore'), prefix=('net', 'hostname', 'set'), sudo=True)
+    before = get()
+    if before['managed']: return d.observations.append(f'icli changed the host name before this run and it was not put back, so the case left it alone: {before}')
+    d.defer(lambda: chk(get(), **before)); d.defer(put, '--restore', expected=None)
+    for name in ('icli-' + uuid.uuid4().hex[:8] for _ in range(2)):
+        assert put(name) == {'local_host_name': name, 'managed': True, 'changed': True} and get() == {'local_host_name': name, 'managed': True}
+    assert put(name)['changed'] is False
+    assert put('--restore') == {**before, 'changed': True} and get() == before and put('--restore')['changed'] is False
+
+@case('static_host_names', 'network', ['net static-names'])
+def static_host_names(d):
+    names = d.sub('net', 'static-names'); first, second = (f'icli-{uuid.uuid4().hex[:8]}.local' for _ in range(2))
+    d.fail(('192.0.2.7',), ('::1=' + first,), ('192.0.2.7=a b.local',), ('192.0.2.7=' + first + ',',), ('192.0.2.7=' + first, '--seconds=-1'), prefix=('net', 'static-names'))
+    t0 = time.monotonic()
+    held = names(f'192.0.2.7={first},{second}', '--seconds', '3', sudo=True); assert time.monotonic() - t0 >= 3, held
+    chk(held, changed=True, entries=[{'address': '192.0.2.7', 'names': [first, second]}], resolved={first: ['192.0.2.7'], second: ['192.0.2.7']})
+    # The first address went with the command that held it.
+    chk(names('192.0.2.8=' + first, '--seconds', '0', sudo=True), resolved={first: ['192.0.2.8']})
+    mobile = names('192.0.2.9=' + first, '--seconds', '0', expected=None, unprivileged=d.can_drop_privileges)
+    if mobile.get('resolved') != {first: ['192.0.2.9']}: d.observations.append(f'net static-names works as root only on this system: {mobile}')
+
 def udp_ports(capture):
     endian = '<' if capture[:4] in (b'\xd4\xc3\xb2\xa1', b'\x4d\x3c\xb2\xa1') else '>'
     link, ports, off = struct.unpack(endian + 'I', capture[20:24])[0], set(), 24
@@ -1110,9 +1457,12 @@ def springboard_restart(d):
         return r
     chk(trigger(before, 'sb respring', 3), method='frontboard_relaunch')
     poll(lambda: (d.cli('button', 'wake', expected=None), time.sleep(1), d.pids('SpringBoard', expected=None))[2], 30, 0, pred=lambda a: a and a != before, msg='SpringBoard did not restart')
-    assert awake(info := d.cli('screen', 'info')), info
+    def settled():
+        """iOS 26 and later answer "unlocked" for some seconds, until the new SpringBoard shows its lock screen."""
+        d.wake_until(30, 1, unlocked_only=True); time.sleep(4); return d.cli('screen', 'info')
+    poll(settled, 60, 0, pred=awake, msg='the device does not wake after sb respring')
     trigger(d.pids('SpringBoard'), 'sb respring as root', sudo=True)
-    d.wake_until(30, 1, unlocked_only=True); assert d.cli('screen', 'info')['locked'] is False
+    poll(settled, 60, 0, pred=lambda i: i['locked'] is False, msg='the device stays locked after sb respring as root')
 
 def unsigned_code(binary):
     magic, _, _, _, count, _, _, _ = struct.unpack('<8I', binary[:32])

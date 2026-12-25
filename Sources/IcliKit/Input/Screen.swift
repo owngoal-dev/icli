@@ -69,8 +69,22 @@ public func pressButton(_ name: String) throws -> [String: Any] {
         #endif
         return deviceLockStatusDict().merging(["button": name]) { $1 }
     }
+    #if !os(tvOS)
+    if name == "power" { return try pressSideButton() }
+    #endif
     try ensure(icli_hid_button(name), "unknown or failed button: \(name)"); return ["button": name]
 }
+
+#if !os(tvOS)
+/// SpringBoard acts on the side button a moment later. Until then everything still reads
+/// the old state, so wait for the change; a call or an alarm may take the press instead.
+private func pressSideButton() throws -> [String: Any] {
+    let wasOff = icli_lock_status().screen_off
+    try ensure(icli_hid_button("power"), "the side button failed")
+    _ = try pollDeviceCondition(timeout: 3, interval: 0.02) { icli_lock_status().screen_off != wasOff }
+    return deviceLockStatusDict().merging(["button": "power"]) { $1 }
+}
+#endif
 
 #if os(tvOS)
 // Wake leaves the tvOS screen saver up; ask PineBoard first, and only press Select if it stays.
@@ -82,10 +96,15 @@ private func dismissScreenSaver() throws {
 }
 #endif
 
-public func typeText(_ text: String, delayMS: Double = 30) throws -> [String: Any] {
+/// `stopped` is asked before each character; the answer then says how many were sent.
+public func typeText(_ text: String, delayMS: Double = 30, stopped: () -> Bool = { false }) throws -> [String: Any] {
     try ensure(!text.isEmpty && text.utf8.count <= 64 * 1024 && delayMS.isFinite && (0 ... 1000).contains(delayMS), "text must contain 1–65536 bytes and delay-ms must be 0–1000")
-    for ch in text { try ensure(icli_hid_text(String(ch)), "Unicode HID input unavailable"); Thread.sleep(forTimeInterval: delayMS / 1000) }
-    return ["sent": text.count, "method": "unicode_hid"]
+    var sent = 0
+    for ch in text {
+        if stopped() { return ["sent": sent, "method": "unicode_hid", "stopped": true] }
+        try ensure(icli_hid_text(String(ch)), "Unicode HID input unavailable"); sent += 1; Thread.sleep(forTimeInterval: delayMS / 1000)
+    }
+    return ["sent": sent, "method": "unicode_hid"]
 }
 public func pasteText(_ text: String) throws -> [String: Any] {
     try ensure(!text.isEmpty && text.utf8.count <= 64 * 1024, "text must contain 1–65536 bytes"); try ensure(icli_hid_text(text), "Unicode HID input unavailable")
@@ -120,8 +139,8 @@ public func recognizeScreen(languages: [String], minConfidence: Float) throws ->
 private func recognizeImage(path: String, languages: [String], minConfidence: Float) throws -> [String: Any] {
     guard let src = UIImage(contentsOfFile: path)?.cgImage else { throw IcliError.failed("OCR image missing") }
     // Without Metal (e.g. iOS 15 over SSH), Vision's CoreImage context falls back to OpenGL ES and crashes.
-    let unavailable = IcliError.unavailable("System text recognition is unavailable on this device.")
-    guard MTLCreateSystemDefaultDevice() != nil else { throw unavailable }
+    func unavailable(_ reason: String) -> IcliError { .unavailable("System text recognition is unavailable on this device: \(reason)") }
+    guard MTLCreateSystemDefaultDevice() != nil else { throw unavailable("it has no Metal device") }
     let pointSize = pointSizeMatching(image: src), longEdge = CGFloat(max(src.width, src.height))
     let scale = 1600 / longEdge
     let scaled = longEdge > 1600 ? (renderImage(UIImage(cgImage: src, scale: 1, orientation: .up), size: CGSize(width: max(Int(CGFloat(src.width) * scale), 1), height: max(Int(CGFloat(src.height) * scale), 1))).cgImage ?? src) : src
@@ -136,18 +155,20 @@ private func recognizeImage(path: String, languages: [String], minConfidence: Fl
                     "y": (1 - box.midY) * pointSize.height, "width": box.width * pointSize.width, "height": box.height * pointSize.height]
         }
         return ["blocks": blocks, "count": blocks.count, "engine": "vision"]
-    } catch { throw unavailable }
+    } catch { throw unavailable(error.localizedDescription) }
 }
 
 public func uiElements(
     maxElements: Int = 250, visibleOnly: Bool = true, clickableOnly: Bool = false, limit: Int? = nil) throws -> [String: Any] {
     try ensure((1 ... 2000).contains(maxElements) && (limit.map { (1 ... 2000).contains($0) } ?? true), "element limits must be between 1 and 2000")
-    var result = try bridgeJSON(icli_ax_elements_json(frontmostPID(), Int32(maxElements)), "AX response")
+    let shown = try frontmostPIDs()
+    var result = try bridgeJSON(icli_ax_elements_json(shown.app, shown.shell, Int32(maxElements)), "AX response")
     var elements = appDicts(result, "elements")
     if visibleOnly { elements = elements.filter { $0["visible"] as? Bool == true } }
     if clickableOnly { elements = elements.filter { $0["clickable"] as? Bool == true } }
     if let limit { elements = Array(elements.prefix(limit)) }
-    result["elements"] = elements; result["count"] = elements.count; return result
+    result["elements"] = elements; result["count"] = elements.count
+    result["app_elements"] = elements.filter { $0["system"] == nil }.count; return result
 }
 
 public func describeScreen() throws -> [String: Any] {
@@ -172,7 +193,8 @@ public func describeScreen() throws -> [String: Any] {
 }
 
 public func elementAt(x: Double, y: Double) throws -> [String: Any] {
-    try validatePoint(x, y); return try bridgeJSON(icli_ax_element_at_json(frontmostPID(), x, y), "AX response")
+    try validatePoint(x, y); let shown = try frontmostPIDs()
+    return try bridgeJSON(icli_ax_element_at_json(shown.app, shown.shell, x, y), "AX response")
 }
 public func restoreAccessibilitySwitches() { icli_ax_restore_switches() }
 
@@ -205,7 +227,10 @@ public struct ElementSelector {
 private func selectedElements(_ selector: ElementSelector) throws -> [[String: Any]] {
     let result = try uiElements(maxElements: 2000)
     try ensure(result["truncated"] as? Bool != true, "AX query was truncated; narrow the screen before selecting an element")
-    return appDicts(result, "elements").filter(selector.matches)
+    let hits = appDicts(result, "elements").filter(selector.matches)
+    // Only the system answered, with an alert over the app, so a miss says nothing about the app.
+    if hits.isEmpty, let problem = result["app_error"] as? String { throw IcliError.failed(problem) }
+    return hits
 }
 
 public func tapElement(_ selector: ElementSelector) throws -> [String: Any] {
@@ -221,12 +246,16 @@ public func waitForElement(
     _ selector: ElementSelector, appear: Bool, timeout: TimeInterval, interval: TimeInterval = 0.3) throws -> [String: Any] {
     try ensure(timeout.isFinite && (0 ... 60).contains(timeout) && interval.isFinite && (0.1 ... 5).contains(interval), "timeout must be 0–60 seconds and interval 0.1–5 seconds")
     let start = ProcessInfo.processInfo.systemUptime
+    var problem: Error?
     let hit: [String: Any]? = try poll(timeout: timeout, interval: interval) {
-        let hits = try selectedElements(selector), present = hits.indices.contains(selector.index)
+        // An app that is still starting does not answer. That says nothing about the element, so ask again.
+        let hits: [[String: Any]]
+        do { hits = try selectedElements(selector); problem = nil } catch { problem = error; return nil }
+        let present = hits.indices.contains(selector.index)
         guard present == appear else { return nil }
         return ["found": present, "disappeared": !present, "waited_ms": Int((ProcessInfo.processInfo.systemUptime - start) * 1000), "element": present ? hits[selector.index] : [:]]
     }
-    guard let hit else { throw IcliError.failed("element wait timed out") }; return hit
+    guard let hit else { throw problem ?? IcliError.failed("element wait timed out") }; return hit
 }
 
 func validatePoint(_ x: Double, _ y: Double) throws {

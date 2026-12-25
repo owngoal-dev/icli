@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 python3 scripts/check-entitlements.py
 python3 scripts/check-repo-invariants.py
 ./scripts/test-idroid-wake.sh
+./scripts/test-file-search.sh
+./scripts/test-system-settings.sh
 ./packaging/build-deb.sh rootless
 ./packaging/build-deb.sh roothide
 ./packaging/build-deb.sh tvos

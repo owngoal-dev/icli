@@ -62,13 +62,20 @@ Synced with [Resources/icli.entitlements](../Resources/icli.entitlements) by `sc
 | `com.apple.Pasteboard.paste-unchecked` | `true` |
 | `com.apple.locationd.simulation` | `true` |
 | `com.apple.locationd.effective_bundle` | `true` |
+| `com.apple.locationd.authorizeapplications` | `true` |
+| `com.apple.managedconfiguration.feature-setting.maxInactivity` | `true` |
+| `com.apple.frontboardservices.display-layout-monitor` | `true` |
 | `com.apple.backboard.displaybrightness` | `true` |
 | `com.apple.CommCenter.fine-grained` | `spi`, `data-allowed-write` |
+| `com.apple.private.xpc.launchd.system-job-bootstrap` | `true` |
 | `com.apple.private.xpc.launchd.userspace-reboot` | `true` |
 | `com.apple.powerd.lowpowermode.allow` | `true` |
 | `com.apple.timed` | `true` |
 | `com.apple.tzlink.allow` | `true` |
 | `com.apple.private.amfi.developer-mode-control` | `true` |
+| `com.apple.SystemConfiguration.SCPreferences-write-access` | `true` |
+| `com.apple.private.vfs.snapshot` | `true` |
+| `modify-anchor-certificates` | `true` |
 | `com.apple.private.security.no-container` | `true` |
 | `com.apple.private.allow-explicit-graphics-priority` | `true` |
 | `com.apple.private.IOSurface.protected-access` | `true` |

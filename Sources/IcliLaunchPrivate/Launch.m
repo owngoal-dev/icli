@@ -26,6 +26,7 @@ static mach_port_t (*pSBSServerPort)(void);
 static void (*pSBGetLock)(mach_port_t, BOOL *, BOOL *);
 static NSString *(*pSBSCopyFrontmost)(void) NS_RETURNS_RETAINED; // Copy rule: returned retained.
 static int (*pSBSLaunch)(NSString *, NSDictionary *, NSDictionary *, BOOL);
+static NSString *(*pSBSLaunchError)(int);
 static NSString *(*pRBSRoleName)(uint8_t);
 static Class handleCls, idCls;
 static SEL roleSel, idSel, handleSel, isAppSel;
@@ -43,6 +44,7 @@ static void launchInit(void) {
         pSBGetLock = dlsym(sbs, "SBGetScreenLockStatus");
         pSBSCopyFrontmost = dlsym(sbs, "SBSCopyFrontmostApplicationDisplayIdentifier");
         pSBSLaunch = dlsym(sbs, "SBSLaunchApplicationWithIdentifierAndLaunchOptions");
+        pSBSLaunchError = dlsym(sbs, "SBSApplicationLaunchingErrorString");
     });
 }
 
@@ -114,15 +116,20 @@ IcliLaunchResult icli_launch_app(const char *bundle_id, char **reason) {
     if (reason) *reason = NULL;
     @autoreleasepool {
         NSString *bid = [NSString stringWithUTF8String:bundle_id];
-        if (pSBSLaunch && pSBSLaunch(bid, nil, nil, NO) == 0) return IcliLaunchAccepted;
+        int refused = pSBSLaunch ? pSBSLaunch(bid, nil, nil, NO) : 0;
+        if (pSBSLaunch && refused == 0) return IcliLaunchAccepted;
         id ws = icli_ls_workspace();
         if ([ws respondsToSelector:@selector(openApplicationWithBundleID:)] && [ws openApplicationWithBundleID:bid])
             return IcliLaunchAccepted;
 #if TARGET_OS_TV
         NSString *refusal = nil;
         if (frontBoardOpen(bid, &refusal)) return IcliLaunchAccepted;
-        if (reason && refusal.length) *reason = strdup(refusal.UTF8String);
+#else
+        // 7 is "application not found": launchApp has checked that LaunchServices lists the app.
+        NSString *refusal = refused == 7 ? @"SpringBoard does not know this app; register it again with `icli app register`"
+            : refused && pSBSLaunchError ? pSBSLaunchError(refused) : nil;
 #endif
+        if (reason && refusal.length) *reason = strdup(refusal.UTF8String);
     }
     IcliLockStatus lock = icli_lock_status();
     return lock.locked || lock.screen_off ? IcliLaunchLocked : IcliLaunchRefused;

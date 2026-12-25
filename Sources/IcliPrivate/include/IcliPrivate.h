@@ -10,6 +10,8 @@
 #include "IcliSystemPrivate.h"
 #include "IcliLaunchPrivate.h"
 #include "IcliInterfaceGeometry.h"
+#include "IcliSystemSettings.h"
+#include "IcliScreenControl.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,8 +31,8 @@ void icli_screen_fixed_to_point(double fx, double fy, double *x, double *y);
 void icli_screen_point_to_digitizer(double x, double y, double *nx, double *ny);
 
 bool icli_screenshot_jpeg(const char *path, float quality, int max_bytes, bool native_resolution);
-char *icli_ax_elements_json(int pid, int max_elements);
-char *icli_ax_element_at_json(int pid, double x, double y);
+char *icli_ax_elements_json(int pid, int shell, int max_elements);
+char *icli_ax_element_at_json(int pid, int shell, double x, double y);
 /// Puts the system-wide accessibility switches that AX queries turned on back
 /// off. icli does this at exit; a long-running host calls it when it is done.
 void icli_ax_restore_switches(void);
@@ -80,7 +82,8 @@ int icli_pointer_buttons(int buttons);
 int icli_pointer_scroll(int phase, double dx, double dy);
 
 bool icli_open_url(const char *url);
-bool icli_open_url_in_app(const char *url, const char *bundle_id);
+/// False when the app did not open it; `*reason` then says why, or is NULL. Free it.
+bool icli_open_url_in_app(const char *url, const char *bundle_id, char **reason);
 /// Live application processes reported by RunningBoard, as a JSON object.
 char *icli_runningboard_apps_json(void);
 bool icli_uninstall_app(const char *bundle_id);

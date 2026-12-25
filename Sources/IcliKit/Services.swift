@@ -16,7 +16,8 @@ private func serviceAction(
     let result = try decode(call(), action: action, benign: benign), status = result["status"] as? Int ?? 0
     var payload: [String: Any] = [
         "action": action, "label": label, "accepted": true,
-        "unchanged": benign.contains(status), "launchd_status": status, "message": result["message"] as? String ?? "",
+        "unchanged": benign.contains(status), "launchd_status": status,
+        "message": status == 0 ? "" : result["message"] as? String ?? "",
     ]
     if let pid = result["pid"] as? Int, pid > 0 { payload["pid"] = pid }
     if let domain = result["domain"] as? String, !domain.isEmpty { payload["domain"] = domain }
@@ -30,6 +31,23 @@ public func loadServices(_ paths: [String], load: Bool, override: Bool) throws -
     defer { cStrings.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
     let raw = cStrings.withUnsafeMutableBufferPointer { icli_launchd_load_json($0.baseAddress, Int32($0.count), load, override) }
     var errors = try decode(raw, action: load ? "load" : "unload", benign: load ? [] : [Int(EINPROGRESS)])["errors"] as? [String: Any] ?? [:]
+    let targets: [(path: String, label: String)] = absolute.flatMap(launchdPlists(at:)).compactMap { plist in
+        guard let label = NSDictionary(contentsOfFile: plist)?["Label"] as? String else { return nil }
+        return (plist, label)
+    }
+    func resolved(_ path: String) -> String { (path as NSString).resolvingSymlinksInPath }
+    func code(_ error: Any?) -> Int? { (error as? [String: Any])?["code"] as? Int }
+    var unknown: Set<String> = []
+    // launchd looks only in the domain icli was started from; a shell and an app are in the user's, not the system's.
+    // It does not have a service loaded elsewhere (113), nor take one whose LimitLoadToSessionType is another's (134).
+    for (key, error) in errors where code(error) == (load ? 134 : 113) {
+        guard let target = targets.first(where: { resolved($0.path) == resolved(key) }),
+              try load || serviceStatus(target.label)["loaded"] as? Bool == true else { continue }
+        let answer = try decode(
+            icli_launchd_load_elsewhere_json(target.path, load, override), action: load ? "load" : "unload", benign: load ? [] : [Int(EINPROGRESS)])
+        errors[key] = (answer["errors"] as? [String: Any])?.values.first
+        if !load, code(errors[key]) == 113 { unknown.insert(target.path) }
+    }
     var unchanged = false
     if !errors.isEmpty {
         // launchd returns EEXIST/EALREADY (load), 113 ENOSERVICE (unload), or EINPROGRESS (async unload teardown).
@@ -42,11 +60,7 @@ public func loadServices(_ paths: [String], load: Bool, override: Bool) throws -
         // Every successful unload of a running job reports EINPROGRESS. waitForUnload settles it below, so it is not an error to the caller.
         if !load { errors = errors.filter { ($0.value as? [String: Any])?["code"] as? Int != Int(EINPROGRESS) } }
     }
-    let targets: [(path: String, label: String)] = absolute.flatMap(launchdPlists(at:)).compactMap { plist in
-        guard let label = NSDictionary(contentsOfFile: plist)?["Label"] as? String else { return nil }
-        return (plist, label)
-    }
-    let services = load ? try readServiceRows(targets) : try waitForUnload(targets)
+    let services = load ? try readServiceRows(targets) : try waitForUnload(targets, unknown: unknown)
     var payload: [String: Any] = ["paths": absolute, "loaded": load, "services": services, "errors": errors, "verified": true]
     if rootHide { payload["patched"] = patched }
     if unchanged { payload["unchanged"] = true }
@@ -63,7 +77,8 @@ private func readServiceRows(_ targets: [(path: String, label: String)]) throws 
 
 // Wait for async unload teardown; if launchd could not terminate a running job (e.g. ENOTSUP on iDroid),
 // signal the remaining PID directly (SIGTERM then SIGKILL) so launchd can reap it and finish unloading.
-private func waitForUnload(_ targets: [(path: String, label: String)]) throws -> [[String: Any]] {
+// A service that no domain was willing to unload keeps its process.
+private func waitForUnload(_ targets: [(path: String, label: String)], unknown: Set<String>) throws -> [[String: Any]] {
     var rows = try readServiceRows(targets)
     if rows.allSatisfy({ $0["loaded"] as? Bool == false }) { return rows }
     func pollUnloaded(timeout: TimeInterval) throws -> Bool {
@@ -75,7 +90,7 @@ private func waitForUnload(_ targets: [(path: String, label: String)]) throws ->
     if try pollUnloaded(timeout: 2.0) { return rows }
     let selfPID = Int(getpid())
     func signalRemaining(_ sig: Int32) {
-        for row in rows where row["loaded"] as? Bool == true {
+        for row in rows where row["loaded"] as? Bool == true && !unknown.contains(row["path"] as? String ?? "") {
             if let pid = row["pid"] as? Int, pid > 0, pid != selfPID { _ = Darwin.kill(pid_t(pid), sig) }
         }
     }
@@ -137,7 +152,15 @@ public func setServiceEnabled(_ label: String, enabled: Bool) throws -> [String:
 private let already: Set<Int> = [Int(EALREADY)]
 public func startService(_ label: String) throws -> [String: Any] { try serviceAction(label, "start", benign: already) { icli_launchd_start_json(label) } }
 public func stopService(_ label: String) throws -> [String: Any] { try serviceAction(label, "stop", benign: already) { icli_launchd_stop_json(label) } }
-public func removeService(_ label: String) throws -> [String: Any] { try serviceAction(label, "remove", benign: [113]) { icli_launchd_remove_json(label) } }
+public func removeService(_ label: String) throws -> [String: Any] {
+    // Each call clears one domain, the user's in front first. launchd answers a remove
+    // with ESRCH, not 113, when it has no such service; then none may be left.
+    let result = try serviceAction(label, "remove", benign: [113, Int(ESRCH)]) { icli_launchd_remove_json(label) }
+    if result["unchanged"] as? Bool == true {
+        try ensure(serviceStatus(label)["loaded"] as? Bool == false, "launchd did not find \(label) to remove, but it is still loaded")
+    }
+    return result
+}
 
 public func kickstartService(_ label: String, kill: Bool) throws -> [String: Any] {
     try validateServiceLabel(label)
@@ -150,8 +173,15 @@ public func kickstartService(_ label: String, kill: Bool) throws -> [String: Any
 }
 public func signalService(_ label: String, signal: String) throws -> [String: Any] {
     try validateServiceLabel(label)
-    let number = try parseSignal(signal)
-    var result = try serviceAction(label, "kill") { icli_launchd_kill_json(label, number) }
+    let number = try parseSignal(signal), refused = Int(EPERM)
+    var result = try serviceAction(label, "kill", benign: geteuid() == 0 ? [refused] : []) { icli_launchd_kill_json(label, number) }
+    result["method"] = "launchd"
+    if result["launchd_status"] as? Int == refused {
+        // From iOS 17 on launchd passes on no signal to the system's own services, not even root's; the kernel does.
+        guard let pid = try serviceStatus(label)["pid"] as? Int, pid > 0 else { throw IcliError.failed("\(label) is not running") }
+        try ensure(Darwin.kill(pid_t(pid), number) == 0, "cannot signal \(label): \(errnoMessage())")
+        result.merge(["pid": pid, "unchanged": false, "method": "kill", "message": "launchd does not signal this service; icli signalled its process"]) { $1 }
+    }
     result["signal"] = number; return result
 }
 

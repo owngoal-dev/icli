@@ -97,53 +97,85 @@ static NSDictionary *serializeElement(AXElement el, BOOL fixedSpace) {
     };
 }
 
-static NSDictionary *elementsResult(int pid, int max_elements) {
+// SpringBoard draws alerts, the paste question and notifications over the app in
+// front. Its status bar is always there, carries a trait of its own, and is no overlay.
+static NSDictionary *overlayNode(NSDictionary *node) {
+    if (!node || ([node[@"traits"] unsignedLongLongValue] & (1ull << 58))) return nil;
+    NSMutableDictionary *marked = [node mutableCopy];
+    marked[@"system"] = @YES;
+    return marked;
+}
+
+// Serializes what `pid` shows, up to the limits; answers the AX error, 0 without one.
+static int appendElements(int pid, BOOL overlay, NSMutableArray *rows, NSUInteger max, NSTimeInterval deadline, BOOL *truncated) {
     AXElement root = openAppRoot(pid);
-    if (!root) return @{@"error": @"AX application unavailable"};
+    if (!root) return -1;
     CFTypeRef value = NULL;
     int error = copyAttribute(root, (CFStringRef)(uintptr_t)3015, &value);
     CFRelease(root);
-    if (error || !value || CFGetTypeID(value) != CFArrayGetTypeID()) {
-        if (value) CFRelease(value);
-        return @{@"error": [NSString stringWithFormat:@"AX element query failed (%d)", error], @"pid": @(pid)};
+    if (error || !value || CFGetTypeID(value) != CFArrayGetTypeID()) { if (value) CFRelease(value); return error ?: -1; }
+    BOOL fixedSpace = framesInFixedSpace(pid);
+    for (id el in (NSArray *)CFBridgingRelease(value)) {
+        if (rows.count >= max || NSProcessInfo.processInfo.systemUptime >= deadline) { *truncated = YES; break; }
+        @autoreleasepool {
+            NSDictionary *node = serializeElement((__bridge AXElement)el, fixedSpace);
+            if (overlay) node = overlayNode(node);
+            if (node) [rows addObject:node];
+        }
     }
-    NSArray *elements = CFBridgingRelease(value);
-    NSMutableArray *rows = [NSMutableArray array];
-    BOOL fixedSpace = framesInFixedSpace(pid), truncated = NO;
-    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 5;
-    for (id el in elements) {
-        if (rows.count >= (NSUInteger)max_elements || NSProcessInfo.processInfo.systemUptime >= deadline) { truncated = YES; break; }
-        @autoreleasepool { NSDictionary *node = serializeElement((__bridge AXElement)el, fixedSpace); if (node) [rows addObject:node]; }
-    }
-    return @{@"source": @"ax", @"pid": @(pid), @"elements": rows, @"count": @(rows.count), @"truncated": @(truncated)};
+    return 0;
 }
 
-static NSDictionary *elementAtResult(int pid, double x, double y) {
+static NSDictionary *elementsResult(int pid, int shell, int max_elements) {
+    NSMutableArray *rows = [NSMutableArray array];
+    BOOL truncated = NO;
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 5;
+    if (shell > 0 && shell != pid) appendElements(shell, YES, rows, (NSUInteger)max_elements, deadline, &truncated);
+    NSUInteger system = rows.count;
+    int error = appendElements(pid, NO, rows, (NSUInteger)max_elements, deadline, &truncated);
+    NSString *problem = error ? [NSString stringWithFormat:@"AX element query failed (%d)", error] : nil;
+    if (problem && !system) return @{@"error": problem, @"pid": @(pid)};
+    NSMutableDictionary *result = [@{@"source": @"ax", @"pid": @(pid), @"elements": rows, @"count": @(rows.count), @"truncated": @(truncated),
+                                     @"app_elements": @(rows.count - system)} mutableCopy];
+    result[@"app_error"] = problem;
+    return result;
+}
+
+static NSDictionary *hitElement(int pid, double x, double y, int *error) {
     AXElement root = openAppRoot(pid), hit = NULL;
-    if (!root) return @{@"error": @"AX application unavailable"};
+    if (!root) { *error = -1; return nil; }
     double fx = x, fy = y;
     icli_screen_point_to_fixed(x, y, &fx, &fy);
-    int error = hitTest(root, &hit, (float)fx, (float)fy);
+    *error = hitTest(root, &hit, (float)fx, (float)fy);
     CFRelease(root);
-    if (error) { if (hit) CFRelease(hit); return @{@"error": [NSString stringWithFormat:@"AX hit testing failed (%d)", error]}; }
-    NSDictionary *node = hit ? serializeElement(hit, framesInFixedSpace(pid)) : nil;
+    NSDictionary *node = hit && !*error ? serializeElement(hit, framesInFixedSpace(pid)) : nil;
     if (hit) CFRelease(hit);
+    return node;
+}
+
+static NSDictionary *elementAtResult(int pid, int shell, double x, double y) {
+    int error = 0;
+    NSDictionary *node = shell > 0 && shell != pid ? overlayNode(hitElement(shell, x, y, &error)) : nil;
+    if (!node) {
+        node = hitElement(pid, x, y, &error);
+        if (error) return @{@"error": [NSString stringWithFormat:@"AX hit testing failed (%d)", error]};
+    }
     return @{@"source": @"ax", @"element": node ?: @{}, @"x": @(x), @"y": @(y)};
 }
 
 static char *runAXQuery(NSDictionary *(^query)(void), BOOL (^isEmpty)(NSDictionary *)) {
     BOOL enabled = enableSwitches();
     NSDictionary *r = query();
-    // Retry once when this query just enabled AX so the target app finishes loading its bundles.
-    if (enabled && isEmpty(r)) { usleep(400000); r = query(); }
+    // The app loads its bundles once this query has enabled AX. Until then it has nothing, or answers an error: give that 2 s.
+    for (int i = 0; enabled && isEmpty(r) && i < (r[@"error"] || r[@"app_error"] ? 5 : 1); i++) { usleep(400000); r = query(); }
     return icli_json(r);
 }
-char *icli_ax_elements_json(int pid, int max_elements) {
+char *icli_ax_elements_json(int pid, int shell, int max_elements) {
     if (pid <= 0 || max_elements < 1 || max_elements > 2000) return icli_err_json(@"invalid AX query");
     if (!prepareAX()) return icli_err_json(@"AX runtime unavailable");
-    return runAXQuery(^{ return elementsResult(pid, max_elements); }, ^BOOL(NSDictionary *r) { return [r[@"count"] unsignedIntegerValue] == 0; });
+    return runAXQuery(^{ return elementsResult(pid, shell, max_elements); }, ^BOOL(NSDictionary *r) { return [r[@"app_elements"] unsignedIntegerValue] == 0; });
 }
-char *icli_ax_element_at_json(int pid, double x, double y) {
+char *icli_ax_element_at_json(int pid, int shell, double x, double y) {
     if (pid <= 0 || !prepareAX() || !hitTest) return icli_err_json(@"AX hit testing unavailable");
-    return runAXQuery(^{ return elementAtResult(pid, x, y); }, ^BOOL(NSDictionary *r) { return ((NSDictionary *)r[@"element"]).count == 0; });
+    return runAXQuery(^{ return elementAtResult(pid, shell, x, y); }, ^BOOL(NSDictionary *r) { return ((NSDictionary *)r[@"element"]).count == 0; });
 }

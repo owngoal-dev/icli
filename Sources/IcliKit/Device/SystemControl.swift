@@ -10,6 +10,14 @@ public func requestReboot(userspace: Bool, force: Bool) throws -> [String: Any] 
     guard status == 0 else { throw IcliError.failed("reboot request rejected: \(errnoMessage(status))") }
     return ["accepted": true, "kind": userspace ? "userspace" : "full", "completion": "verify by reconnecting"]
 }
+/// Halts the device; it stays off until someone turns it on.
+public func requestShutdown(force: Bool) throws -> [String: Any] {
+    try requireForce(force, "shut the device down")
+    try ensure(geteuid() == 0, "shutdown requires root")
+    let status = icli_shutdown()
+    guard status == 0 else { throw IcliError.failed("shutdown request rejected: \(errnoMessage(status))") }
+    return ["accepted": true, "kind": "shutdown", "completion": "verify by losing the connection"]
+}
 public func appNetworkPolicy(_ bundleID: String, repair: Bool) throws -> [String: Any] {
     try validateBundleID(bundleID)
     #if os(tvOS)
@@ -61,6 +69,7 @@ public func environmentReport() throws -> [String: Any] {
             "deb read/extract/install/remove with dpkg database", "package status and version comparison",
             "app network policy", "system app visibility", "boot logo", "packet capture", "filesystem maintenance",
             "location simulation", "low power mode", "developer mode", "preferences", "container app installation",
+            "network settings", "static host names", "apfs snapshots", "trusted roots",
         ],
         "maintainer_scripts": "never executed; reported per transaction",
         "executable": Bundle.main.executablePath ?? "",

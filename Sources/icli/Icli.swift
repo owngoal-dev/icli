@@ -12,6 +12,21 @@ func emit(_ output: OutputOptions, locked: Bool = false, _ body: () throws -> [S
 }
 
 func emitLocked(_ output: OutputOptions, _ body: () throws -> [String: Any]) { emit(output, locked: true, body) }
+
+/// Reading the elements turns on two accessibility switches for a while. A signal ends icli
+/// without `atexit`, which puts them back, so do it first. A caught signal, unlike an ignored
+/// one, is back to its default in a program icli starts.
+func restoringSwitchesOnSignal(_ body: () -> Void) {
+    let sources = [SIGINT, SIGTERM, SIGHUP].compactMap { number -> DispatchSourceSignal? in
+        let before = signal(number, { _ in })
+        if unsafeBitCast(before, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self) { signal(number, SIG_IGN); return nil }
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+        source.setEventHandler { restoreAccessibilitySwitches(); signal(number, SIG_DFL); kill(getpid(), number) }
+        source.resume(); return source
+    }
+    withExtendedLifetime(sources, body)
+}
+
 func ensure(_ ok: Bool, _ message: String) throws { if !ok { throw IcliError.failed(message) } }
 
 func readStdin(maxBytes: Int) throws -> Data {
