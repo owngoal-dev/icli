@@ -586,6 +586,16 @@ def filesystem_maintenance(d):
     fs('rm', link, '--force'); assert d.test('-f', moved); fs('rm', folder, '--recursive', '--force')
     assert not d.test('-e', folder) and not fs('rm', folder, '--force')['removed']
 
+@case('process_usage', 'runtime', ['proc list'], fixture=True)
+def process_usage(d):
+    rows = d.cli('proc', 'list', sudo=True)['processes']; by_pid = {r['pid']: r for r in rows}
+    assert all({'pid', 'name', 'executable', 'ppid', 'uid'} <= set(r) for r in rows), rows[:3]
+    chk(by_pid[1], name='launchd', ppid=0, uid=0)
+    host = next(r for r in rows if r['name'] == 'IcliTestHost'); chk(host, ppid=1, uid=501)
+    assert host['cpu_seconds'] > 0 and host['age_seconds'] > 0 and min(host['footprint_bytes'], host['resident_bytes']) > 1 << 20, host
+    later = next(r for r in d.cli('proc', 'list', '--filter', 'IcliTestHost')['processes'] if r['pid'] == host['pid'])
+    assert later['cpu_seconds'] >= host['cpu_seconds'] and later['age_seconds'] > host['age_seconds'], (host, later)
+
 @case('extended_app_metadata', 'apps', ['app search', 'app open', 'app handlers', 'app schemes', 'app binary', 'app data', 'proc list'], fixture=True)
 def extended_apps(d):
     app = d.sub('app')

@@ -13,6 +13,8 @@ public enum SystemShell {
     #endif
 }
 
+/// Every process with its parent and user. CPU time, age (without the time the
+/// device slept) and memory are there only for those this process may inspect.
 public func listProcesses(filter: String?) throws -> [String: Any] {
     var rows = try sysJSON(icli_processes_json(), "process list")["processes"] as? [[String: Any]] ?? []
     if let filter { rows = rows.filter { ($0["name"] as? String ?? "").localizedCaseInsensitiveContains(filter) } }
