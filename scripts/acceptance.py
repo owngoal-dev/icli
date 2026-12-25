@@ -601,12 +601,17 @@ def accessibility_settings(d):
     d.defer(lambda: chk(ax('get')['features'], **features))
     asked = lambda: [e for e in d.cli('ui', 'tree', expected=None).get('elements', []) if e.get('system')]
     def answer():
-        """VoiceOver asks once whether it may send notifications. Left there, the question takes the touches of the next cases."""
-        buttons = sorted((e for e in asked() if e['role'] == 'button'), key=lambda e: (e['y'], e['x']))
-        if len(buttons) != 2: return
-        d.cli('ui', 'tap', buttons[0]['label'], '--match', 'exact')
-        poll(asked, 5, 0.5, pred=lambda shown: not shown, msg=lambda shown: f'the question stays: {shown}')
-        d.observations.append(f'VoiceOver asked whether it may send notifications; the case answered {buttons[0]["label"]}.')
+        """On its first use VoiceOver explains its gestures (iOS 27.3), then asks whether it may send notifications.
+        Left there, either takes the touches of the next cases."""
+        for _ in range(2):
+            shown = asked()
+            buttons = sorted((e for e in shown if e['role'] == 'button'), key=lambda e: (e['y'], e['x']))
+            if len(buttons) not in (1, 2): return
+            d.cli('ui', 'tap', buttons[0]['label'], '--match', 'exact')
+            labels = [e['label'] for e in shown]
+            poll(asked, 5, 0.5, pred=lambda now: [e['label'] for e in now] != labels, msg=lambda now: f'the alert stays: {now}')
+            d.observations.append(f'VoiceOver showed "{labels[0]}"; the case answered {buttons[0]["label"]}.')
+            time.sleep(1.5)
     if not asked(): d.defer(answer)
     # The first use is confirmed on the user's behalf, so take that back too.
     for key in (('com.apple.AssistiveTouch', 'AXSAssistiveTouchSwitchUsageConfirmedPreference'), ('com.apple.Accessibility', 'VoiceOverTouchUsageConfirmed')):
