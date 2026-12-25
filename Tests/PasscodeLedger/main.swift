@@ -39,6 +39,27 @@ let tests: [(String, () throws -> Void)] = [
         try check(s.clear() == 1, "clear did not report 1 removed")
         try s.withLock { try check($0.failures == 0, "cleared ledger not empty") }
     }),
+    ("starts over after somebody unlocked", {
+        let s = ledger("start-over")
+        func reject(counted: Bool) throws { try s.withLock { $0.recordRejected(digest($0.salt)); $0.counted = counted } }
+        func left(_ lockState: Int?, _ failedAttempts: Int?) throws -> Int {
+            try s.withLock { $0.startOver(lockState: lockState, failedAttempts: failedAttempts); return $0.failures }
+        }
+        try reject(counted: true)
+        try check(left(1, 1) == 1 && left(1, nil) == 1 && left(2, 1) == 1 && left(nil, nil) == 1, "forgot a rejection that still counts")
+        try check(left(1, 0) == 0, "kept the count although the device starts at 0 again")
+        try reject(counted: false)
+        try check(left(1, 0) == 1, "a device that counts nothing says 0 also before an unlock")
+        try check(left(0, 0) == 0, "kept the count although the keybag is open")
+    }),
+    ("reads a ledger without the counted field", {
+        let s = ledger("older")
+        try s.withLock { $0.recordRejected(digest($0.salt)); $0.counted = true }
+        var object = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: s.path))) as! [String: Any]
+        object["counted"] = nil
+        try JSONSerialization.data(withJSONObject: object).write(to: URL(fileURLWithPath: s.path))
+        try s.withLock { try check($0.failures == 1 && !$0.counted, "an older ledger was not read as it is") }
+    }),
     ("corrupt fails closed", {
         let s = ledger("corrupt")
         try FileManager.default.createDirectory(atPath: dir(s), withIntermediateDirectories: true)

@@ -18,7 +18,10 @@ public enum PasscodeUnlockStatus: Int {
 
 public func passcodeStatus(ledger: PasscodeLedger = PasscodeLedger()) throws -> [String: Any] {
     var report = try keybagInfo()
-    let failures = try ledger.withLock { $0.failures }
+    let failures = try ledger.withLock { state -> Int in
+        state.startOver(lockState: report["lock_state"] as? Int, failedAttempts: report["failed_attempts"] as? Int)
+        return state.failures
+    }
     report.merge(["ledger_failures": failures, "ledger_path": ledger.path,
                   "attempts_remaining": attemptsRemaining(report, failures, defaultPasscodeFailureLimit),
                   "lock_screen": deviceLockStatusDict()]) { $1 }
@@ -37,6 +40,7 @@ public func unlockDevice(
     try ensure((1 ... passcodeFailureCeiling).contains(limit), "--max-failures must be between 1 and \(passcodeFailureCeiling)")
     return try ledger.withLock { state in
         let before = try keybagInfo(), lockState = before["lock_state"] as? Int
+        state.startOver(lockState: lockState, failedAttempts: before["failed_attempts"] as? Int)
         let remaining = attemptsRemaining(before, state.failures, limit)
         var report: [String: Any] = ["attempted": false, "ledger_path": ledger.path, "attempts_remaining": remaining]
         report["lock_state"] = before["lock_state"]
@@ -86,6 +90,7 @@ public func unlockDevice(
                 + (code == -2 ? ": com.apple.keystore.device is missing in the signature" : "") + "). It was not recorded.")
         }
         state.recordRejected(digest)
+        state.counted = (after["failed_attempts"] as? Int ?? 0) > 0
         return answer(.rejected, "The keybag rejected the passcode. It is recorded and will not be tried again.")
     }
 }
