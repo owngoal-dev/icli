@@ -974,6 +974,30 @@ def launchd_services(d):
     finally: svcs('enable', label, expected=None); svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
     assert svc('status', label)['loaded'] is False
 
+@case('service_exit_time', 'system', ['svc load', 'svc unload', 'svc kill', 'svc status'])
+def service_exit_time(d):
+    # What a job does with SIGTERM and its ExitTimeOut decide how it ends, not icli's patience.
+    svcs, label = d.sub('svc', sudo=True), 'dev.owngoal.icli.slowdaemon'
+    plist, mark, sleep = d.jb(f'/Library/LaunchDaemons/{label}.plist'), tmp('ended'), d.sh(d.jb('/usr/bin/sleep'))
+    def load(on_term, limit):
+        # A job that supports transactions, the default for a daemon on iOS 27, starts with SIGTERM ignored and gets SIGKILL at once when idle.
+        job = {'Label': label, 'RunAtLoad': True, 'ExitTimeOut': limit, 'EnableTransactions': False, 'EnablePressuredExit': False,
+               'ProgramArguments': [d.jb('/bin/sh'), '-c', f"trap '{on_term}' TERM; while :; do {sleep} 0.2; done"]}
+        d.cli('fs', 'write', '/tmp/icli-slow.plist', plistlib.dumps(job).decode())
+        d.ok(['sh', '-c', f"cp {d.sh('/tmp/icli-slow.plist')} {d.sh(plist)} && chown root:wheel {d.sh(plist)} && chmod 644 {d.sh(plist)}"], sudo=True)
+        chk(svcs('load', plist), verified=True); time.sleep(1); return chk(svcs('status', label), running=True)['pid']
+    def unload():
+        t0 = time.monotonic(); chk(svcs('unload', plist, timeout=60), verified=True, errors={}); return time.monotonic() - t0
+    try:
+        for limit, need in ((15, 5), (30, 9)):
+            d.rm(mark, sudo=True); load(f'{sleep} {need}; echo ended > {d.sh(mark)}; exit 0', limit); took = unload()
+            assert d.cli('fs', 'read', mark, sudo=True, expected=None).get('content', '').strip() == 'ended', f'a job that needs {need} s of its {limit} s was killed after {took:.1f} s'
+            assert need <= took < limit, took
+        pid = load('', 4); svcs('kill', 'TERM', label); time.sleep(1.5); assert svcs('status', label)['pid'] == pid, 'the job does not ignore SIGTERM'
+        took = unload(); assert took < 15, took; assert svcs('status', label)['loaded'] is False and pid not in d.pids('sh'), 'a job that ignores SIGTERM survived'
+        d.observations.append(f'A job that ignores SIGTERM, with ExitTimeOut 4, was gone after {took:.1f} s.')
+    finally: svcs('unload', plist, expected=None, timeout=60); d.rm(plist, mark, '/tmp/icli-slow.plist', sudo=True)
+
 @case('shutdown_refusals', 'system', ['device shutdown'])
 def shutdown_refusals(d):
     boot = d.cli('device', 'info')['boot_session_uuid']

@@ -24,10 +24,22 @@ public func launchApp(_ bundleID: String) throws -> [String: Any] {
     if result != IcliLaunchAccepted {
         throw IcliError.failed("launch refused: \(bundleID)" + (reason.map { ": \($0)" } ?? ""))
     }
-    let deadline = ProcessInfo.processInfo.systemUptime + 5
-    repeat {
-        if frontmostApp()["bundle_id"] as? String == bundleID { return ["launched": bundleID, "frontmost": true] }
+    guard waitUntilFrontmost(bundleID) else { throw IcliError.failed("app did not become frontmost: \(bundleID)") }
+    return ["launched": bundleID, "frontmost": true]
+}
+
+/// Whether the app comes to the front within `timeout` seconds. While the app before it is still leaving the screen, both
+/// are focal and `frontmostApp` cannot verify its answer; one that stays unverified counts after two seconds.
+public func waitUntilFrontmost(_ bundleID: String, timeout: TimeInterval = 5) -> Bool {
+    func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+    let deadline = now() + timeout
+    var unverifiedSince: TimeInterval?
+    while true {
+        let front = frontmostApp(), isFront = front["bundle_id"] as? String == bundleID
+        if isFront, front["verified"] as? Bool == true { return true }
+        unverifiedSince = isFront ? unverifiedSince ?? now() : nil
+        if let since = unverifiedSince, now() - since >= 2 { return true }
+        if now() >= deadline { return isFront }
         Thread.sleep(forTimeInterval: 0.1)
-    } while ProcessInfo.processInfo.systemUptime < deadline
-    throw IcliError.failed("app did not become frontmost: \(bundleID)")
+    }
 }
