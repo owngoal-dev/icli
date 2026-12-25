@@ -122,3 +122,13 @@ extension Location {
         }
     }
 }
+
+extension FS {
+    struct SaveToFiles: ParsableCommand {
+        static let configuration = cfg("Copy a file to where the Files app shows it, under On My iPhone or On My iPad", commandName: "save-to-files")
+        @OptionGroup var output: OutputOptions; @Argument(help: "The file to copy.") var path: String
+        @Option(help: "Name in the Files app; defaults to the file's own.") var name: String?
+        @Option(help: "Folder in the Files app, made when it is missing.") var folder: String?
+        func run() { emitLocked(output) { try saveToFilesApp(path, name: name, folder: folder) } }
+    }
+}

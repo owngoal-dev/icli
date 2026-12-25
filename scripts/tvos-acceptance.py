@@ -89,7 +89,7 @@ def unavailable_on_tvos(g):
         'clipboard get', 'clipboard set x', 'screen tap 10 10', 'screen double-tap 10 10', 'screen long-press 10 10',
         'screen swipe --from-x 10 --from-y 10 --to-x 20 --to-y 20', 'screen drag --points [{"x":10,"y":10},{"x":20,"y":20}]',
         'screen touch down 10 10', 'screen click 10 10', 'screen scroll 10 10', 'ui tap anything',
-        'screen two-finger-touch down 10 10 20 20', 'device unlock', 'device auto-lock get', 'device auto-lock set 60',
+        'screen two-finger-touch down 10 10 20 20', 'device unlock', 'device auto-lock get', 'device auto-lock set 60', 'fs save-to-files /etc/hosts',
         'device rotation set 0', 'device rotation lock set on', 'app network get com.apple.TVSettings',
     ): assert g.cli(*cmd.split(), expected=1)['error'] == 'unavailable', cmd
 @case('launchd_lifecycle')

@@ -682,6 +682,22 @@ def process_usage(d):
     later = next(r for r in d.cli('proc', 'list', '--filter', 'IcliTestHost')['processes'] if r['pid'] == host['pid'])
     assert later['cpu_seconds'] >= host['cpu_seconds'] and later['age_seconds'] > host['age_seconds'], (host, later)
 
+@case('files_app', 'runtime', ['fs save-to-files'])
+def files_app(d):
+    save, src, folder = d.sub('fs', 'save-to-files', sudo=True), tmp('files', '.txt'), f'icli-acceptance-{uuid.uuid4().hex[:8]}'
+    d.b64write(src, (data := 'Files 中文'.encode())); d.defer(d.rm, src, sudo=True)
+    if (first := save(src, '--folder', folder, '--name', 'note.txt', expected=None)).get('error') == 'unavailable':
+        d.cli('app', 'launch', 'com.apple.DocumentsApp'); time.sleep(3); d.cli('button', 'home')
+        d.observations.append('The Files app had made no storage yet, so it was opened once.'); first = save(src, '--folder', folder, '--name', 'note.txt')
+    path = first['path']; assert path.endswith(f'/File Provider Storage/{folder}/note.txt'), first
+    d.defer(d.rm, path.rsplit('/', 1)[0], sudo=True, recursive=True, check=True)
+    chk(save(src, '--folder', folder, '--name', 'note.txt'), name='note 2.txt', folder=folder)
+    for p, want in ((path, '501:501:644'), (path.replace('note.txt', 'note 2.txt'), '501:501:644'), (path.rsplit('/', 1)[0], '501:501:755')):
+        assert d.stat('%u:%g:%a', p, sudo=True) == want, p
+    assert d.b64read(path, sudo=True) == data and d.b64read(src) == data
+    assert len(d.cli('fs', 'ls', path.rsplit('/', 1)[0], sudo=True)['entries']) == 2
+    d.fail(f'{src} --name a/b', f'{src} --folder ..', '/tmp', prefix=('fs', 'save-to-files'), sudo=True)
+
 @case('extended_app_metadata', 'apps', ['app search', 'app open', 'app handlers', 'app schemes', 'app binary', 'app data', 'proc list'], fixture=True)
 def extended_apps(d):
     app = d.sub('app')
