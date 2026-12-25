@@ -66,7 +66,7 @@ def read_only_commands(g):
     for cmd in (
         'button wake', 'device jetsam', 'device brightness get', 'device volume get', 'device rotation get', 'device rotation lock get',
         'device network', 'device ioreg', 'device display modes', 'device display hardware', 'device input-devices',
-        'device low-power get', 'device timezone get', 'screen describe', 'app search Settings',
+        'device accessibility get', 'device low-power get', 'device timezone get', 'screen describe', 'app search Settings',
         'app schemes', 'app binary com.apple.TVSettings', 'app data com.apple.TVSettings', 'fs ls /System/Library/CoreServices',
         'fs find /System/Library/CoreServices SystemVersion', 'fs plist /System/Library/CoreServices/SystemVersion.plist',
         'log syslog --seconds 2 --max-lines 20', 'log crashes', 'pkg repos', 'pkg tweaks', 'sb system-apps get',

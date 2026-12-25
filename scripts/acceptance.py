@@ -555,6 +555,24 @@ def auto_lock(d):
         chk(al('set', change), **want); chk(al('get'), **want)
     d.fail('0', 'soon', str(2**31), prefix=('device', 'auto-lock', 'set')); assert al('get')['auto_lock_seconds'] == 120
 
+@case('accessibility_settings', 'controls', ['device accessibility get', 'device accessibility set'], fixture=True)
+def accessibility_settings(d):
+    ax, prefs = d.sub('device', 'accessibility'), d.sub('prefs')
+    orig = ax('get'); features = orig['features']
+    assert set(features) | set(orig['unavailable']) == {'voiceover', 'assistive_touch', 'switch_control', 'reduce_motion', 'full_keyboard_access', 'text_size'}, orig
+    if orig['unavailable']: d.observations.append(f'This system does not have {", ".join(orig["unavailable"])}.')
+    d.defer(lambda: chk(ax('get')['features'], **features))
+    # The first use is confirmed on the user's behalf, so take that back too.
+    for key in (('com.apple.AssistiveTouch', 'AXSAssistiveTouchSwitchUsageConfirmedPreference'), ('com.apple.Accessibility', 'VoiceOverTouchUsageConfirmed')):
+        if not prefs('read', *key)['exists']: d.defer(prefs, 'delete', *key, expected=None)
+    for name, value in features.items():
+        other, back = ('ax2' if value != 'ax2' else 'l', value) if name == 'text_size' else (onoff(not value), onoff(value))
+        d.defer(ax, 'set', name, back, expected=None)
+        for want in (other, back):
+            stored = want if name == 'text_size' else want == 'on'
+            assert ax('set', name, want) == {'feature': name, 'value': stored} and ax('get')['features'][name] == stored
+    d.fail('zoom on', 'reduce_motion maybe', 'text_size huge', prefix=('device', 'accessibility', 'set'))
+
 @case('audio_buttons', 'controls', ['button volume-up', 'button volume-down', 'button mute'], fixture='audio-start')
 def audio_buttons(d):
     assert d.state()['audio_playing']

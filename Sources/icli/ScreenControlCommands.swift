@@ -63,6 +63,26 @@ extension Device {
         static let configuration = cfg("Touch screen, buttons, keyboards and other HID event services", commandName: "input-devices")
         @OptionGroup var output: OutputOptions; func run() { emitLocked(output) { try inputDevices() } }
     }
+    struct Accessibility: ParsableCommand {
+        static let configuration = cfg("VoiceOver, AssistiveTouch, Switch Control, Reduce Motion, Full Keyboard Access and the text size", subcommands: [Get.self, Set.self])
+        struct Get: ParsableCommand { @OptionGroup var output: OutputOptions; func run() { emitLocked(output) { try accessibilitySettings() } } }
+        struct Set: ParsableCommand {
+            static let configuration = cfg("Change one accessibility setting and confirm that it stays")
+            @OptionGroup var output: OutputOptions
+            @Argument(help: "One of: \((AccessibilityFeature.allCases.map(\.rawValue) + ["text_size"]).joined(separator: ", ")).") var feature: String
+            @Argument(help: "on or off; for text_size one of: \(TextSize.allCases.map(\.rawValue).joined(separator: ", ")).") var value: String
+            func run() {
+                emitLocked(output) {
+                    if feature == "text_size" {
+                        guard let size = TextSize(rawValue: value) else { throw IcliError.failed("unknown text size: \(value)") }
+                        return try setTextSize(size)
+                    }
+                    guard let known = AccessibilityFeature(rawValue: feature) else { throw IcliError.failed("unknown accessibility setting: \(feature)") }
+                    return try setAccessibility(known, enabled: parseOnOff(value))
+                }
+            }
+        }
+    }
 }
 
 extension Screen {

@@ -43,6 +43,13 @@ char *icli_display_capture_json(const char *path);
 /// The display and GPU objects in the I/O Registry with their small properties.
 char *icli_display_hardware_json(void);
 
+/// {"features": {name: value}, "unavailable": [name]}.
+char *icli_ax_settings_json(void);
+/// Stores an on/off setting, or a text size by its short name. False when the
+/// system lacks the setting or the name is not one of the twelve sizes.
+bool icli_ax_setting_set(const char *feature, bool enabled);
+bool icli_ax_text_size_set(const char *name);
+
 #ifdef __cplusplus
 }
 #endif
