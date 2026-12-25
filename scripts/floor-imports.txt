@@ -74,6 +74,9 @@ xpc_strerror
 # Private libdispatch, exported since iOS 8 and tvOS 9. Swift's
 # Compatibility56 library calls it; the tvOS link imports it strong.
 voucher_adopt
+# The class behind Swift's DispatchQueue(label:). os/object.h spells it through a
+# macro and has it linked, not looked up at run time, from iOS 10 and tvOS 10 on.
+OS_dispatch_queue
 # Private UIKit, exported since iOS 4.
 _UICreateScreenUIImage
 
@@ -170,4 +173,5 @@ swift_unknownObjectRetain_n
 swift_weakAssign
 swift_weakDestroy
 swift_weakInit
+swift_weakLoadStrong
 swift_willThrow

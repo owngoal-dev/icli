@@ -53,6 +53,26 @@ let deviceFeatureAPIs: [Any] = [
     uninstallApp as (String, Bool) throws -> [String: Any],
 ]
 precondition(deviceFeatureAPIs.count == 24)
+/// Network settings, static host names, snapshots and trusted roots, which two
+/// guest daemons share. The names of a `StaticHostNames` end with the process.
+let systemSettingsAPIs: [Any] = [
+    networkIPv4 as (String, String) throws -> [String: Any],
+    setNetworkIPv4Manual as (String, String, String, String, [String], String) throws -> [String: Any],
+    setNetworkIPv4DHCP as (String, Bool, String) throws -> [String: Any],
+    networkHostName as (String) throws -> [String: Any],
+    setNetworkHostName as (String?, String) throws -> [String: Any],
+    holdStaticHostNames as ([[String: Any]], Double) throws -> [String: Any],
+    apfsSnapshots as (String) throws -> [String: Any],
+    deleteAPFSSnapshots as (String, String?, String?) throws -> [String: Any],
+    trustedRoots as () throws -> [String: Any],
+    installTrustedRoot as (String, Bool) throws -> [String: Any],
+    removeTrustedRoot as (String) throws -> [String: Any],
+    runningAppProcesses as () throws -> [String: Any],
+]
+precondition(systemSettingsAPIs.count == 12)
+let staticNames = StaticHostNames(savePath: nil)
+staticNames.restore()
+precondition((staticNames.describe()["entries"] as? [Any])?.isEmpty == true)
 let keychainMetadataAPI: (String?) throws -> [String: Any] = listKeychainDatabaseMetadata
 _ = keychainMetadataAPI
 // A host builds these values from its own protocol, not from command-line text.
@@ -97,6 +117,7 @@ let report: [String: Any] = [
     "layout": environment["layout"] ?? "",
     "launchd_api_count": launchdAPIs.count,
     "device_feature_api_count": deviceFeatureAPIs.count,
+    "system_settings_api_count": systemSettingsAPIs.count,
     "developer_mode": developerMode,
     "low_power_mode": lowPower,
     "time_zone": zone,

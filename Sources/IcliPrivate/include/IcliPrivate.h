@@ -10,6 +10,7 @@
 #include "IcliSystemPrivate.h"
 #include "IcliLaunchPrivate.h"
 #include "IcliInterfaceGeometry.h"
+#include "IcliSystemSettings.h"
 
 #ifdef __cplusplus
 extern "C" {

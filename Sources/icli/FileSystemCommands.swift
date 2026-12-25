@@ -4,7 +4,7 @@ import IcliKit
 struct FS: ParsableCommand {
     static let configuration = cfg("Filesystem", subcommands: [
         Ls.self, Read.self, Write.self, Find.self, Plist.self, PlistSet.self, Mkdir.self,
-        Rm.self, Link.self, Chmod.self, Chown.self, Copy.self, Move.self
+        Rm.self, Link.self, Chmod.self, Chown.self, Copy.self, Move.self, Snapshots.self
     ])
     struct PlistSet: ParsableCommand {
         static let configuration = cfg("Set (JSON value) or remove (--remove) one top-level plist key", commandName: "plist-set")

@@ -61,6 +61,7 @@ public func environmentReport() throws -> [String: Any] {
             "deb read/extract/install/remove with dpkg database", "package status and version comparison",
             "app network policy", "system app visibility", "boot logo", "packet capture", "filesystem maintenance",
             "location simulation", "low power mode", "developer mode", "preferences", "container app installation",
+            "network settings", "static host names", "apfs snapshots", "trusted roots",
         ],
         "maintainer_scripts": "never executed; reported per transaction",
         "executable": Bundle.main.executablePath ?? "",

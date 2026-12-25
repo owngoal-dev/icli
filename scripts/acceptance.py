@@ -4,7 +4,7 @@
 The TestHost is a separate, test-only app and is not shipped in icli packages.
 Results describe observed behavior; a command returning success is not an oracle.
 """
-import argparse, base64, hashlib, json, os, plistlib, re, shlex, struct, subprocess, sys, time, uuid, zlib
+import argparse, base64, hashlib, json, os, plistlib, re, shlex, struct, subprocess, sys, tempfile, time, uuid, zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
@@ -1048,6 +1048,43 @@ def keychain(d):
     finally: kc('delete', *sel, '--force')
     assert kc('list', *sel)['count'] == 0; kc('get', *sel, expected=1)
 
+@case('trusted_roots', 'security', ['sec ca list', 'sec ca install', 'sec ca remove'])
+def trusted_roots(d):
+    ca, subject, path = d.sub('sec', 'ca', sudo=True), 'icli acceptance ' + uuid.uuid4().hex[:8], tmp('ca', '.pem')
+    with tempfile.TemporaryDirectory() as work:  # The key goes with the folder, so nothing can ever be signed with this root.
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=' + subject,
+                        '-keyout', work + '/key.pem', '-out', work + '/ca.pem'], check=True, capture_output=True)
+        pem = Path(work, 'ca.pem').read_text()
+    digest = sha(base64.b64decode(''.join(pem.split('-----')[2].split())))
+    anchors = lambda: sorted(ca('list')['anchors'], key=lambda a: a['sha256'])
+    d.defer(d.rm, path, path + '.bad'); d.b64write(path, pem.encode()); d.b64write(path + '.bad', pem.replace('CERTIFICATE', 'NOTHING').encode())
+    before = anchors(); after = sorted([*before, {'sha256': digest, 'subject': subject}], key=lambda a: a['sha256'])
+    d.defer(ca, 'remove', digest, '--force', expected=None)
+    chk(ca('install', path), sha256=digest, subject=subject, domain='user'); assert anchors() == after
+    chk(ca('install', '-', input=pem), sha256=digest); assert anchors() == after, 'installing it again changed the list'
+    admin = ca('install', path, '--admin', expected=None)
+    if admin.get('error') == 'unavailable': d.observations.append('This system has no admin trust domain: ' + admin['message'])
+    else: chk(admin, sha256=digest, domain='admin'); assert anchors() == after
+    assert ca('remove', digest, expected=1)['error'] == 'force_required' and anchors() == after
+    chk(ca('remove', digest, '--force'), removed=True, sha256=digest); assert anchors() == before
+    d.fail(('remove', digest, '--force'), ('remove', 'zz', '--force'), ('install', path + '.bad'), ('install', path + '.missing'), prefix=('sec', 'ca'), sudo=True)
+    assert anchors() == before
+
+@case('apfs_snapshots', 'system', ['fs snapshots list', 'fs snapshots delete'])
+def apfs_snapshots(d):
+    snaps, name = d.sub('fs', 'snapshots', sudo=True), 'orig-fs.disabled.rn-icli-acceptance-' + uuid.uuid4().hex
+    before = chk(snaps('list'), mount='/'); assert all(isinstance(n, str) and n for n in before['snapshots']), before
+    assert isinstance(snaps('list', '--mount', '/private/var')['snapshots'], list)
+    assert snaps('delete', '--name', name, expected=1)['error'] == 'force_required'
+    # A deleted snapshot cannot be put back, so the kernel is asked for one that does not exist.
+    rest = dict(before=before['snapshots'], after=before['snapshots'], deleted=[], remaining=[])
+    chk(snaps('delete', '--name', name, '--force'), already_deleted=[name], **rest)
+    chk(snaps('delete', '--prefix', name, '--force'), already_deleted=[], **rest)
+    d.fail(('--name', 'com.apple.os.update-' + name), ('--prefix', 'com.apple.'), ('--name', name, '--prefix', name), ('--name', name, '--mount', 'private/var'),
+           ('--name', name, '--mount', '/no/such/folder'), prefix=('fs', 'snapshots', 'delete', '--force'), sudo=True)
+    assert snaps('list') == before
+    d.observations.append('No snapshot was deleted: the deletion was checked with a name that does not exist.')
+
 @case('system_inspection', 'runtime', ['device network', 'device ioreg', 'sec ssl-killswitch'])
 def system_inspection(d):
     assert any('127.0.0.1' in v for v in d.cli('device', 'network')['addresses'])
@@ -1089,6 +1126,59 @@ def network_capture(d):
     assert 2 <= time.monotonic() - t0 < 8; d.defer(d.rm, res['path'], sudo=True, check=True)
     assert res['bytes'] > 24 and res['interface'] == 'lo0'
     assert 54321 in udp_ports(d.b64read(res['path'], sudo=True)), 'no UDP packet for port 54321 in the capture'
+
+@case('network_ipv4', 'network', ['net ipv4 get', 'net ipv4 set manual', 'net ipv4 set dhcp'])
+def network_ipv4(d):
+    ip, ips = d.sub('net', 'ipv4'), d.sub('net', 'ipv4', 'set', sudo=True)
+    fields = lambda a, m, r, *dns: ('--address', a, '--subnet-mask', m, '--router', r, *(x for s in dns for x in ('--dns', s)))
+    d.fail(('get', '--interface', 'en0;x'), ('get', '--interface', 'icli99'), ('set', 'dhcp', '--interface', 'icli99'), ('set', 'manual', *fields('192.0.2', '255.255.255.0', '192.0.2.1')),
+           ('set', 'manual', *fields('192.0.2.7', '255.0.255.0', '192.0.2.1')), ('set', 'manual', *fields('192.0.2.7', '255.255.255.0', '192.0.2.1', '::1')), prefix=('net', 'ipv4'), sudo=True)
+    before = ip('get', expected=None); active = before.get('active', {})
+    if before.get('method') != 'dhcp' or not all(active.get(k) for k in ('address', 'subnet_mask', 'router')):
+        return d.observations.append(f'en0 has no address from DHCP that a fixed one could repeat, so its settings were not changed: {before}')
+    assert before['managed'] is False, before
+    assert any(a == 'en0 ' + active['address'] for a in d.cli('device', 'network')['addresses']), active
+    def settled(what, pred):  # The interface takes its address anew, which can end the connection that carries an answer.
+        def look():
+            try: return ip('get', expected=None)
+            except (AssertionError, subprocess.TimeoutExpired): return {}
+        return poll(look, 60, 1, pred=lambda r: pred(r) and r.get('active', {}).get('address') == active['address'], msg=lambda r: f'en0 did not settle on {what}: {r}')
+    def change(*args):
+        try: return ips(*args, expected=None)
+        except (AssertionError, subprocess.TimeoutExpired): d.observations.append(f'The connection ended during net ipv4 set {args[0]}; the settings were read back.')
+    def back(): change('dhcp'); return settled('DHCP', lambda r: r.get('method') == 'dhcp')
+    d.defer(back)
+    # The address it has already, so that the device stays where it is.
+    change('manual', *fields(active['address'], active['subnet_mask'], active['router'], *active['dns']))
+    now = settled('a fixed address', lambda r: r.get('method') == 'manual')
+    chk(now, managed=True, service=before['service'], dns=active['dns'], **{k: active[k] for k in ('address', 'subnet_mask', 'router')})
+    after = back()
+    assert {k: v for k, v in after.items() if k != 'active'} == {k: v for k, v in before.items() if k != 'active'}, (before, after)
+    assert chk(ips('dhcp'), changed=False)['method'] == 'dhcp'
+
+@case('local_host_name', 'network', ['net hostname get', 'net hostname set'])
+def local_host_name(d):
+    get, put = d.sub('net', 'hostname', 'get'), d.sub('net', 'hostname', 'set', sudo=True)
+    d.fail(('bad_name',), ('bad.name',), ('bad-',), ('x' * 64,), (), ('name', '--restore'), prefix=('net', 'hostname', 'set'), sudo=True)
+    before = get()
+    if before['managed']: return d.observations.append(f'icli changed the host name before this run and it was not put back, so the case left it alone: {before}')
+    d.defer(lambda: chk(get(), **before)); d.defer(put, '--restore', expected=None)
+    for name in ('icli-' + uuid.uuid4().hex[:8] for _ in range(2)):
+        assert put(name) == {'local_host_name': name, 'managed': True, 'changed': True} and get() == {'local_host_name': name, 'managed': True}
+    assert put(name)['changed'] is False
+    assert put('--restore') == {**before, 'changed': True} and get() == before and put('--restore')['changed'] is False
+
+@case('static_host_names', 'network', ['net static-names'])
+def static_host_names(d):
+    names = d.sub('net', 'static-names'); first, second = (f'icli-{uuid.uuid4().hex[:8]}.local' for _ in range(2))
+    d.fail(('192.0.2.7',), ('::1=' + first,), ('192.0.2.7=a b.local',), ('192.0.2.7=' + first + ',',), ('192.0.2.7=' + first, '--seconds=-1'), prefix=('net', 'static-names'))
+    t0 = time.monotonic()
+    held = names(f'192.0.2.7={first},{second}', '--seconds', '3', sudo=True); assert time.monotonic() - t0 >= 3, held
+    chk(held, changed=True, entries=[{'address': '192.0.2.7', 'names': [first, second]}], resolved={first: ['192.0.2.7'], second: ['192.0.2.7']})
+    # The first address went with the command that held it.
+    chk(names('192.0.2.8=' + first, '--seconds', '0', sudo=True), resolved={first: ['192.0.2.8']})
+    mobile = names('192.0.2.9=' + first, '--seconds', '0', expected=None, unprivileged=d.can_drop_privileges)
+    if mobile.get('resolved') != {first: ['192.0.2.9']}: d.observations.append(f'net static-names works as root only on this system: {mobile}')
 
 def udp_ports(capture):
     endian = '<' if capture[:4] in (b'\xd4\xc3\xb2\xa1', b'\x4d\x3c\xb2\xa1') else '>'

@@ -136,7 +136,10 @@ struct Proc: ParsableCommand {
 }
 
 struct Net: ParsableCommand {
-    static let configuration = cfg("Capture network traffic to a packet capture file.", subcommands: [Capture.self])
+    static let configuration = cfg(
+        "Capture network traffic, and change the device's address and host names.",
+        subcommands: [Capture.self, IPv4.self, Hostname.self, StaticNames.self]
+    )
     struct Capture: ParsableCommand {
         @OptionGroup var output: OutputOptions; @Option var seconds: Double = 5; @Option var interface: String = "en0"
         @Option(help: "[tcp|udp|icmp] [src|dst] port N [src|dst] host A, joined with and") var filter: String?

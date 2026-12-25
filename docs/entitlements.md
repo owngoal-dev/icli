@@ -69,6 +69,9 @@ Synced with [Resources/icli.entitlements](../Resources/icli.entitlements) by `sc
 | `com.apple.timed` | `true` |
 | `com.apple.tzlink.allow` | `true` |
 | `com.apple.private.amfi.developer-mode-control` | `true` |
+| `com.apple.SystemConfiguration.SCPreferences-write-access` | `true` |
+| `com.apple.private.vfs.snapshot` | `true` |
+| `modify-anchor-certificates` | `true` |
 | `com.apple.private.security.no-container` | `true` |
 | `com.apple.private.allow-explicit-graphics-priority` | `true` |
 | `com.apple.private.IOSurface.protected-access` | `true` |

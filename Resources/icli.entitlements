@@ -145,6 +145,12 @@
 	<true/>
 	<key>com.apple.private.amfi.developer-mode-control</key>
 	<true/>
+	<key>com.apple.SystemConfiguration.SCPreferences-write-access</key>
+	<true/>
+	<key>com.apple.private.vfs.snapshot</key>
+	<true/>
+	<key>modify-anchor-certificates</key>
+	<true/>
 	<key>com.apple.private.security.no-container</key>
 	<true/>
 	<key>com.apple.private.allow-explicit-graphics-priority</key>

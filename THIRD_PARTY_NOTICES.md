@@ -17,6 +17,12 @@ integration were informed by witchan/ios-mcp, commit
 The copyright and license are preserved in `Resources/Licenses/ios-mcp.txt`.
 Source: https://github.com/witchan/ios-mcp
 
+The network settings, static host names, APFS snapshots and trusted roots were
+ported from the guest daemon of Lakr233/vphone-cli, commit
+4626785c (MIT). The copyright and license are preserved in
+`Resources/Licenses/vphone-cli.txt`.
+Source: https://github.com/Lakr233/vphone-cli
+
 Runtime bootstrap API contracts are documented by opa334/libroot and
 roothide/libroothide. icli resolves device-provided implementations at runtime.
 OCR uses Apple's system Vision framework.
