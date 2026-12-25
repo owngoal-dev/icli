@@ -120,9 +120,9 @@ func staticNames() throws {
     try check((held["resolved"] as? [String: [String]]) == [host: ["192.0.2.7"], second: ["192.0.2.7"]], "resolved: \(held)")
     try check(try names.set([entry])["changed"] as? Bool == true && names.set([entry])["changed"] as? Bool == false, "the same names again are a change")
     try refused("end in .local") { try names.set([["address": "192.0.2.8", "names": ["a.local", "icli-test.example"]]]) }
-    try check(same(names.describe(), ["entries": [entry]]), "a refused change took the names away: \(names.describe())")
+    try check(same(names.describe(), ["entries": [entry], "registered": true]), "a refused change took the names away: \(names.describe())")
     let restored = StaticHostNames(savePath: path); restored.restore(attempts: 1)
-    try check(same(restored.describe(), names.describe()) && same(names.describe(), ["entries": [entry]]), "restored: \(restored.describe())")
+    try check(same(restored.describe(), names.describe()) && same(names.describe(), ["entries": [entry], "registered": true]), "restored: \(restored.describe())")
     try check(try names.set([])["changed"] as? Bool == true && !FileManager.default.fileExists(atPath: path), "withdrawing left the file")
     print("static names: live registration checked in \(String(format: "%.2f", -started.timeIntervalSinceNow)) s")
 }

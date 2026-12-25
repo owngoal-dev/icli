@@ -15,7 +15,7 @@ import Foundation
 /// records end with the process, so a daemon keeps one `StaticHostNames`, gives
 /// it a path to save to and calls `restore` when it starts. When mDNSResponder
 /// goes away it takes the records with it; they are registered again once it is
-/// back, and `describe` leaves them out until then.
+/// back, and `describe` says `registered: false` until then.
 ///
 /// Use names that end in `.local`. mDNSResponder of macOS 27 refuses every
 /// other name (kDNSServiceErr_BadParam); other systems were not tried.
@@ -42,11 +42,14 @@ public final class StaticHostNames: @unchecked Sendable {
     public init(savePath: String? = nil) { self.savePath = savePath }
     deinit { withdraw() }
 
-    /// `{entries: [{address, names}]}`
-    public func describe() -> [String: Any] { lock.withLock { ["entries": entries.map(\.json)] } }
+    /// `{entries: [{address, names}], registered}`
+    public func describe() -> [String: Any] { lock.withLock { ["entries": entries.map(\.json), "registered": !isLost] } }
+    /// There are names, but mDNSResponder does not have them at present.
+    private var isLost: Bool { connection == nil && !entries.isEmpty }
 
     /// Replaces every record with `list`, `[{address, names}]` with IPv4
-    /// addresses. An empty list withdraws them all. Adds `changed`.
+    /// addresses. An empty list withdraws them all. Adds `changed`. After an
+    /// error the names from before stay.
     @discardableResult
     public func set(_ list: [[String: Any]]) throws -> [String: Any] {
         let wanted = try Self.parse(list)
@@ -107,13 +110,19 @@ public final class StaticHostNames: @unchecked Sendable {
     private func apply(_ wanted: [Entry], save: Bool) throws -> [String: Any] {
         // An error after the names were in place means that mDNSResponder went
         // away and took the records with it.
-        let changed = wanted != entries || replies?.error != nil
-        generation += 1
+        let changed = wanted != entries || replies?.error != nil || isLost
         if changed {
-            let before = entries
+            let before = entries, waiting = isLost
             withdraw()
             do { if !wanted.isEmpty { try register(wanted) } }
-            catch { if !before.isEmpty { try? register(before) }; throw error }
+            catch {
+                if !before.isEmpty, waiting || (try? register(before)) == nil {
+                    entries = before
+                    if !waiting { registerLater(before, generation: generation, attempts: 60) }
+                }
+                throw error
+            }
+            generation += 1
         }
         if save { try self.save(wanted) }
         return ["entries": entries.map(\.json), "changed": changed]
@@ -167,14 +176,20 @@ public final class StaticHostNames: @unchecked Sendable {
     private func registerAgain(_ wanted: [Entry], after lost: Replies) {
         let current = lock.withLock { () -> Int? in
             guard replies === lost else { return nil }
-            withdraw(); return generation
+            withdraw(); entries = wanted; return generation
         }
         if let current { registerAgain(wanted, generation: current, attempts: 60) }
     }
     private func registerAgain(_ wanted: [Entry], generation expected: Int, attempts: Int) {
-        let done = lock.withLock { generation != expected || (try? register(wanted)) != nil }
-        guard !done, attempts > 1 else { return }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { [weak self] in self?.registerAgain(wanted, generation: expected, attempts: attempts - 1) }
+        let done = lock.withLock { () -> Bool in
+            if generation != expected || (try? register(wanted)) != nil { return true }
+            entries = wanted // a failed attempt clears them
+            return false
+        }
+        if !done, attempts > 1 { registerLater(wanted, generation: expected, attempts: attempts - 1) }
+    }
+    private func registerLater(_ wanted: [Entry], generation: Int, attempts: Int) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { [weak self] in self?.registerAgain(wanted, generation: generation, attempts: attempts) }
     }
 
     private func save(_ entries: [Entry]) throws {
