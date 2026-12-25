@@ -25,6 +25,14 @@ char *icli_location_simulate_json(double lat, double lon, double alt, double hac
 }
 char *icli_location_clear_json(void) { return sendAll(@[@"stopLocationSimulation", @"clearSimulatedLocations", @"flush"], nil); }
 
+bool icli_location_services_enabled(void) { return [CLLocationManager locationServicesEnabled]; }
+bool icli_location_services_set(bool enabled) {
+    SEL sel = NSSelectorFromString(@"setLocationServicesEnabled:");
+    if (![CLLocationManager respondsToSelector:sel]) return false;
+    ((void (*)(Class, SEL, BOOL))objc_msgSend)(CLLocationManager.class, sel, enabled);
+    return true;
+}
+
 @interface IcliLocationReader : NSObject <CLLocationManagerDelegate>
 @property (nonatomic, strong) CLLocation *latest;
 @property (nonatomic, strong) NSError *error;

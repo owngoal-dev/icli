@@ -5,8 +5,10 @@
 #import <errno.h>
 #import <fcntl.h>
 #import <mach-o/dyld.h>
+#import <mach/mach_time.h>
 #import <os/lock.h>
 #import <sys/mount.h>
+#import <sys/resource.h>
 #import <sys/sysctl.h>
 #import <unistd.h>
 
@@ -110,6 +112,17 @@ static char *convertPath(const char *path, bool toRootfs) {
 char *icli_jbroot_path(const char *path) { return convertPath(path, false); }
 char *icli_rootfs_path(const char *path) { return convertPath(path, true); }
 
+// CPU time and memory of a process this one may inspect; empty for any other.
+static NSDictionary *processUsage(pid_t pid) {
+    static int (*usageOf)(int, int, rusage_info_t *); static mach_timebase_info_data_t timebase; static dispatch_once_t once;
+    dispatch_once(&once, ^{ usageOf = dlsym(RTLD_DEFAULT, "proc_pid_rusage"); mach_timebase_info(&timebase); });
+    struct rusage_info_v4 usage = {0};
+    if (!usageOf || !timebase.denom || usageOf(pid, RUSAGE_INFO_V4, (rusage_info_t *)&usage) != 0) return @{};
+    double tick = (double)timebase.numer / timebase.denom / 1e9;
+    uint64_t now = mach_absolute_time(), start = usage.ri_proc_start_abstime;
+    return @{@"cpu_seconds": @((double)(usage.ri_user_time + usage.ri_system_time) * tick), @"age_seconds": @(now > start ? (double)(now - start) * tick : 0),
+             @"footprint_bytes": @(usage.ri_phys_footprint), @"resident_bytes": @(usage.ri_resident_size)};
+}
 char *icli_processes_json(void) {
     int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL};
     size_t len = 0;
@@ -122,8 +135,11 @@ char *icli_processes_json(void) {
         pid_t pid = procs[i].kp_proc.p_pid;
         char path[4096] = {0};
         proc_pidpath(pid, path, sizeof(path));
-        [rows addObject:@{@"pid": @(pid), @"name": icli_system_string(procs[i].kp_proc.p_comm, sizeof(procs[i].kp_proc.p_comm)),
-                          @"executable": icli_system_string(path, sizeof(path))}];
+        NSMutableDictionary *row = [@{@"pid": @(pid), @"name": icli_system_string(procs[i].kp_proc.p_comm, sizeof(procs[i].kp_proc.p_comm)),
+                                      @"executable": icli_system_string(path, sizeof(path)),
+                                      @"ppid": @(procs[i].kp_eproc.e_ppid), @"uid": @(procs[i].kp_eproc.e_ucred.cr_uid)} mutableCopy];
+        [row addEntriesFromDictionary:processUsage(pid)];
+        [rows addObject:row];
     }
     free(procs);
     return icli_system_json(@{@"processes": rows});

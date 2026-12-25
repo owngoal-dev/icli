@@ -334,6 +334,22 @@ def raw_touch_events(d):
     d.fail('hover 10 10', 'down 1.5 0.5 --normalized', 'down 99999 10', prefix=('screen', 'touch'))
     d.fail('[]', '[{"phase":"down","x":10}]', '[{"phase":"up","x":10,"y":10,"delay_ms":-1}]', prefix=('screen', 'touch-sequence', '--events'))
 
+@case('two_finger_touch', 'gestures', ['screen two-finger-touch'])
+def two_finger_touch(d):
+    touch = lambda phase, x1, x2, *a, **kw: d.cli('screen', 'two-finger-touch', phase, str(x1), '400', str(x2), '400', *a, **kw)
+    def body():
+        try:
+            down, screen = touch('down', 130, 170), d.cli('screen', 'info')
+            for finger, x in zip(down['fingers'], (130, 170)):
+                want = digitizer_point(screen, x, 400)
+                assert finger['x'] == x and abs(finger['digitizer_x'] - want[0]) < 1e-6 and abs(finger['digitizer_y'] - want[1]) < 1e-6, down
+            for step in range(10, 80, 10): touch('move', 130 - step, 170 + step)
+            touch('up', 60, 240); time.sleep(0.3); st = d.state()
+            assert st.get('pinches') == 1 and st['pinch_scale'] > 2 and 'long_presses' not in st, st
+        finally: touch('up', 60, 240, expected=None)
+    in_testhost(d, body)
+    d.fail('hover 10 10 20 20', 'down 0.5 0.5 1.5 0.5 --normalized', 'down 10 10 99999 10', prefix=('screen', 'two-finger-touch'))
+
 @case('unicode_input', 'input', ['input paste', 'input type', 'input key'], fixture='reset')
 def unicode_input(d):
     with focused(d):
@@ -506,6 +522,57 @@ def home_power(d):
         if not pc and not awake(d.cli('screen', 'info', expected=None)): d.wake_until(3, 0.3)
     d.fixture()
 
+@case('lock_screen_unlock', 'controls', ['device unlock'], fixture=True)
+def lock_screen_unlock(d):
+    unlock = d.sub('device', 'unlock')
+    unlock('--timeout', '0.5', expected=1)
+    t0 = time.monotonic(); chk(unlock(), locked=False, screen_off=False, was_locked=False, was_screen_off=False)
+    d.observations.append(f'device unlock on a lit, unlocked device took {time.monotonic() - t0:.1f} s.')
+    if (pc := d.check_passcode('device unlock ran only on the unlocked device.')) is None: return
+    try:
+        d.cli('button', 'power')
+        poll(lambda: (i := d.cli('screen', 'info'))['screen_off'] and i['locked'], 5, msg='the device did not turn off and lock after button power')
+        if pc:
+            assert unlock(expected=2)['error'] == 'device_locked' and d.cli('screen', 'info')['locked']
+            return d.wait_unlocked('button power')
+        chk(unlock(), locked=False, screen_off=False, was_locked=True, was_screen_off=True)
+        assert awake(d.cli('screen', 'info'))
+    finally:
+        if not pc and not awake(d.cli('screen', 'info', expected=None)): d.wake_until(3, 0.3)
+    d.fixture(); assert d.frontmost()['bundle_id'] == BUNDLE
+
+@case('auto_lock', 'controls', ['device auto-lock get', 'device auto-lock set'])
+def auto_lock(d):
+    al, prefs, never = d.sub('device', 'auto-lock'), d.sub('prefs'), 2**31 - 1
+    orig = al('get'); assert orig['auto_lock_seconds'], orig
+    key, minimum = ('com.apple.springboard', 'SBMinimumLockscreenIdleTime'), orig['lock_screen_minimum_seconds']
+    d.defer(lambda: chk(al('get'), **orig))
+    d.defer(prefs, *(('delete', *key) if minimum is None else ('write', *key, str(minimum), '--type', 'int')), expected=None)
+    d.defer(al, 'set', 'never' if orig['never'] else str(orig['auto_lock_seconds']), expected=None)
+    for seconds in (60, 180): chk(al('set', str(seconds)), auto_lock_seconds=seconds, never=False); assert al('get')['auto_lock_seconds'] == seconds
+    for change, want in (('never', dict(auto_lock_seconds=never, never=True, lock_screen_minimum_seconds=never)),
+                         ('120', dict(auto_lock_seconds=120, never=False, lock_screen_minimum_seconds=None))):
+        chk(al('set', change), **want); chk(al('get'), **want)
+    d.fail('0', 'soon', str(2**31), prefix=('device', 'auto-lock', 'set')); assert al('get')['auto_lock_seconds'] == 120
+
+@case('accessibility_settings', 'controls', ['device accessibility get', 'device accessibility set'], fixture=True)
+def accessibility_settings(d):
+    ax, prefs = d.sub('device', 'accessibility'), d.sub('prefs')
+    orig = ax('get'); features = orig['features']
+    assert set(features) | set(orig['unavailable']) == {'voiceover', 'assistive_touch', 'switch_control', 'reduce_motion', 'full_keyboard_access', 'text_size'}, orig
+    if orig['unavailable']: d.observations.append(f'This system does not have {", ".join(orig["unavailable"])}.')
+    d.defer(lambda: chk(ax('get')['features'], **features))
+    # The first use is confirmed on the user's behalf, so take that back too.
+    for key in (('com.apple.AssistiveTouch', 'AXSAssistiveTouchSwitchUsageConfirmedPreference'), ('com.apple.Accessibility', 'VoiceOverTouchUsageConfirmed')):
+        if not prefs('read', *key)['exists']: d.defer(prefs, 'delete', *key, expected=None)
+    for name, value in features.items():
+        other, back = ('ax2' if value != 'ax2' else 'l', value) if name == 'text_size' else (onoff(not value), onoff(value))
+        d.defer(ax, 'set', name, back, expected=None)
+        for want in (other, back):
+            stored = want if name == 'text_size' else want == 'on'
+            assert ax('set', name, want) == {'feature': name, 'value': stored} and ax('get')['features'][name] == stored
+    d.fail('zoom on', 'reduce_motion maybe', 'text_size huge', prefix=('device', 'accessibility', 'set'))
+
 @case('audio_buttons', 'controls', ['button volume-up', 'button volume-down', 'button mute'], fixture='audio-start')
 def audio_buttons(d):
     assert d.state()['audio_playing']
@@ -524,6 +591,25 @@ def screenshot(d):
     native = d.cli('screen', 'shot', '--native-resolution', '--base64'); check_jpeg(native)
     assert native['width'] >= info['width'] and native['height'] >= info['height'] and abs(native['coordinate_scale'] - native['width'] / info['width']) < 0.01
     (ROOT / '.build/testhost.jpg').write_bytes(data)
+
+@case('display_reports', 'screen', ['device display modes', 'device display layout', 'device display metrics', 'device display capture', 'device display hardware', 'device input-devices'], fixture=True)
+def display_reports(d):
+    show, info = d.sub('device', 'display'), d.cli('screen', 'info')
+    modes = show('modes'); assert modes['count'] == len(modes['displays']) > 0 and any(row.get('name') and row.get('current_mode') for row in modes['displays']), modes
+    layout = show('layout')
+    if layout['missing_methods']: d.observations.append(f'This system lacks {layout["missing_methods"]}.')
+    main = chk(layout['monitors'][0], geometry_available=True); assert len(layout['monitors']) == 1 and layout['cadisplays'], layout
+    metrics = chk(show('metrics'), display_id=main['display_id'], bounds=main['bounds'], reference_bounds=main['reference_bounds'], point_scale=info['scale'])
+    size = lambda r: sorted((r['width'], r['height']))
+    assert size(metrics['reference_bounds']) == size(info), (metrics, info)
+    shot = show('capture', '--base64'); png = base64.b64decode(shot['data'])
+    assert 'path' not in shot and len(png) == shot['bytes'] and decode_png(png) == (shot['width'], shot['height']), {**shot, 'data': None}
+    native = d.cli('screen', 'shot', '--native-resolution'); d.defer(d.rm, native['path'], sudo=True); assert size(native) == size(shot), native
+    (ROOT / '.build/testhost-display.png').write_bytes(png)
+    path = tmp('display', '.png'); d.defer(d.rm, path, sudo=True); assert show('capture', '--output', path)['path'] == path and d.b64read(path).startswith(b'\x89PNG')
+    hardware, devices = show('hardware'), d.cli('device', 'input-devices')
+    assert hardware['count'] == len(hardware['displays']) > 0 and all(row['class'] for row in hardware['displays']), hardware
+    assert devices['count'] >= len(devices['devices']) > 0 and any(row['properties'] for row in devices['devices']), devices
 
 @case('raster_ocr_and_description', 'screen', ['screen ocr', 'screen describe'], fixture=True)
 def raster_ocr(d):
@@ -587,6 +673,32 @@ def filesystem_maintenance(d):
     fs('rm', src, expected=1); assert d.test('-f', src); fs('rm', folder, '--force', expected=1)
     fs('rm', link, '--force'); assert d.test('-f', moved); fs('rm', folder, '--recursive', '--force')
     assert not d.test('-e', folder) and not fs('rm', folder, '--force')['removed']
+
+@case('process_usage', 'runtime', ['proc list'], fixture=True)
+def process_usage(d):
+    rows = d.cli('proc', 'list', sudo=True)['processes']; by_pid = {r['pid']: r for r in rows}
+    assert all({'pid', 'name', 'executable', 'ppid', 'uid'} <= set(r) for r in rows), rows[:3]
+    chk(by_pid[1], name='launchd', ppid=0, uid=0)
+    host = next(r for r in rows if r['name'] == 'IcliTestHost'); chk(host, ppid=1, uid=501)
+    assert host['cpu_seconds'] > 0 and host['age_seconds'] > 0 and min(host['footprint_bytes'], host['resident_bytes']) > 1 << 20, host
+    later = next(r for r in d.cli('proc', 'list', '--filter', 'IcliTestHost')['processes'] if r['pid'] == host['pid'])
+    assert later['cpu_seconds'] >= host['cpu_seconds'] and later['age_seconds'] > host['age_seconds'], (host, later)
+
+@case('files_app', 'runtime', ['fs save-to-files'])
+def files_app(d):
+    save, src, folder = d.sub('fs', 'save-to-files', sudo=True), tmp('files', '.txt'), f'icli-acceptance-{uuid.uuid4().hex[:8]}'
+    d.b64write(src, (data := 'Files 中文'.encode())); d.defer(d.rm, src, sudo=True)
+    if (first := save(src, '--folder', folder, '--name', 'note.txt', expected=None)).get('error') == 'unavailable':
+        d.cli('app', 'launch', 'com.apple.DocumentsApp'); time.sleep(3); d.cli('button', 'home')
+        d.observations.append('The Files app had made no storage yet, so it was opened once.'); first = save(src, '--folder', folder, '--name', 'note.txt')
+    path = first['path']; assert path.endswith(f'/File Provider Storage/{folder}/note.txt'), first
+    d.defer(d.rm, path.rsplit('/', 1)[0], sudo=True, recursive=True, check=True)
+    chk(save(src, '--folder', folder, '--name', 'note.txt'), name='note 2.txt', folder=folder)
+    for p, want in ((path, '501:501:644'), (path.replace('note.txt', 'note 2.txt'), '501:501:644'), (path.rsplit('/', 1)[0], '501:501:755')):
+        assert d.stat('%u:%g:%a', p, sudo=True) == want, p
+    assert d.b64read(path, sudo=True) == data and d.b64read(src) == data
+    assert len(d.cli('fs', 'ls', path.rsplit('/', 1)[0], sudo=True)['entries']) == 2
+    d.fail(f'{src} --name a/b', f'{src} --folder ..', '/tmp', prefix=('fs', 'save-to-files'), sudo=True)
 
 @case('extended_app_metadata', 'apps', ['app search', 'app open', 'app handlers', 'app schemes', 'app binary', 'app data', 'proc list'], fixture=True)
 def extended_apps(d):
@@ -689,6 +801,15 @@ def location_simulation(d):
         loc('clear')
     if real: d.observations.append('The real location was handed back before the final clear.')
 
+@case('location_services_switch', 'location', ['location services get', 'location services set'])
+def location_services_switch(d):
+    sw = d.sub('location', 'services'); orig = sw('get')['enabled']
+    d.defer(lambda: chk(sw('get'), enabled=orig)); d.defer(sw, 'set', onoff(orig), expected=None)
+    for want in (not orig, orig):
+        assert sw('set', onoff(want)) == {'enabled': want} == sw('get')
+        if not want: assert d.cli('location', 'get', expected=1)['message'] == 'Location Services are turned off'
+    sw('set', 'maybe', expected=1)
+
 @case('package_commands', 'packages', ['pkg list', 'pkg install', 'pkg remove', 'pkg tweaks', 'pkg status'])
 def packages(d):
     pkg, pkgs, marker = d.sub('pkg'), d.sub('pkg', sudo=True), d.install_prefix + MARKER
@@ -764,6 +885,13 @@ def launchd_services(d):
         time.sleep(1); assert svc('status', label)['running'] is True and svcs('unload', folder)['verified'] is True
     finally: svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
     assert svc('status', label)['loaded'] is False
+
+@case('shutdown_refusals', 'system', ['device shutdown'])
+def shutdown_refusals(d):
+    boot = d.cli('device', 'info')['boot_session_uuid']
+    assert d.cli('device', 'shutdown', sudo=True, expected=1)['error'] == 'force_required'; refused_unprivileged(d, 'device', 'shutdown', '--force')
+    time.sleep(3); assert d.cli('device', 'info')['boot_session_uuid'] == boot
+    d.observations.append('device shutdown was only refused: a device that is shut down does not come back by itself.')
 
 @case('launchd_kickstart_upgrade', 'system', ['svc kickstart'])
 def launchd_kickstart_upgrade(d):

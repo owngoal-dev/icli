@@ -8,7 +8,7 @@ private let pointerNormalizedHelp: ArgumentHelp = "x and y are 0–1 of the inte
 struct Screen: ParsableCommand {
     static let configuration = cfg("Touch, pointer, screenshot, OCR", subcommands: [
         Tap.self, Swipe.self, LongPress.self, DoubleTap.self, Drag.self, Touch.self,
-        TouchSequence.self, Click.self, Scroll.self, Shot.self, Info.self, OCR.self, Describe.self
+        TouchSequence.self, TwoFingerTouch.self, Click.self, Scroll.self, Shot.self, Info.self, OCR.self, Describe.self
     ])
     struct Tap: ParsableCommand {
         @OptionGroup var output: OutputOptions; @Argument var x: Double

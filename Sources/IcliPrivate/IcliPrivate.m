@@ -35,7 +35,7 @@ static IOHIDEventSystemClientRef sHIDClient;
 
 static const uint64_t kBuiltInDigitizerSenderID = 0x8000000817319372ULL;
 static const char *const kOrientLockNote = "com.apple.springboard.orientationlock";
-enum { kHIDDigitizerRange = 1 << 0, kHIDDigitizerTouch = 1 << 1, kHIDDigitizerPosition = 1 << 2, kHIDTransducerHand = 3 };
+enum { kHIDDigitizerRange = 1 << 0, kHIDDigitizerTouch = 1 << 1, kHIDDigitizerPosition = 1 << 2, kHIDDigitizerIdentity = 1 << 5, kHIDTransducerHand = 3 };
 #if __has_include(<IOKit/hid/IOHIDUsageTables.h>)
 #include <IOKit/hid/IOHIDUsageTables.h>
 #else
@@ -348,6 +348,26 @@ bool icli_hid_touch(int phase, double nx, double ny) {
     if (phase != 0 && phase != 1 && phase != 3) return false;
     return dispatchHID(createDigitizerEvent(nx, ny, phase == 0 ? IcliTouchBegan : phase == 1 ? IcliTouchMoved : IcliTouchEnded));
 }
+// Ported from vphone. Each finger has its own index and identity, or UIKit collapses them into one touch.
+bool icli_hid_touch2(int phase, double nx1, double ny1, double nx2, double ny2) {
+    icli_private_init();
+    if ((phase != 0 && phase != 1 && phase != 3) || !pIOHIDEventCreateDigitizerEvent || !pIOHIDEventCreateDigitizerFingerEvent
+        || !pIOHIDEventAppendEvent || !pIOHIDEventSetIntegerValue) return false;
+    const double xs[] = {nx1, nx2}, ys[] = {ny1, ny2};
+    uint64_t ts = mach_absolute_time(); Boolean active = phase != 3;
+    uint32_t mask = phase == 1 ? kHIDDigitizerPosition : kHIDDigitizerTouch | kHIDDigitizerIdentity;
+    IOHIDEventRef hand = pIOHIDEventCreateDigitizerEvent(kCFAllocatorDefault, ts, 1, 0, 0, mask, 0, nx1, ny1, 0, 0, 0, active, active, 0);
+    if (!hand) return false;
+    pIOHIDEventSetIntegerValue(hand, kHIDFieldDigitizerIsDisplayIntegrated, 1);
+    for (uint32_t i = 0; i < 2; i++) {
+        IOHIDEventRef finger = pIOHIDEventCreateDigitizerFingerEvent(kCFAllocatorDefault, ts, i + 1, i + 2, mask, xs[i], ys[i], 0, 0, 0, active, active, 0);
+        if (!finger) { CFRelease(hand); return false; }
+        pIOHIDEventSetIntegerValue(finger, kHIDFieldDigitizerIsDisplayIntegrated, 1);
+        pIOHIDEventAppendEvent(hand, finger, 0);
+        CFRelease(finger);
+    }
+    return dispatchHID(hand);
+}
 bool icli_hid_long_press(double x, double y, double s) { return hidTouch(x, y, IcliTouchBegan) && (usleep((useconds_t)(s * 1e6)), hidTouch(x, y, IcliTouchEnded)); }
 bool icli_hid_tap(double x, double y) { return icli_hid_long_press(x, y, 0.05); }
 bool icli_hid_double_tap(double x, double y, double i) { return icli_hid_tap(x, y) && (usleep((useconds_t)(i * 1e6)), icli_hid_tap(x, y)); }
@@ -427,6 +447,19 @@ bool icli_wake(void) {
     // Waking consumes the first home press and ignores presses for ~0.3 s, so retry to dismiss lock screen.
     for (int i = 0; i < 3; i++) { if (!icli_hid_button("home")) return false; if (waitAwake(passcode, 0.6)) return true; }
     return true;
+}
+
+bool icli_undim_screen(void) {
+    icli_private_init();
+    if (!pSBSUndimScreen) return false;
+    pSBSUndimScreen(); return true;
+}
+bool icli_springboard_started(void) {
+    int token = 0; uint64_t state = 0;
+    if (notify_register_check("com.apple.springboard.finishedstartup", &token) != NOTIFY_STATUS_OK) return false;
+    bool started = notify_get_state(token, &state) == NOTIFY_STATUS_OK && state != 0;
+    notify_cancel(token);
+    return started;
 }
 
 #if TARGET_OS_TV

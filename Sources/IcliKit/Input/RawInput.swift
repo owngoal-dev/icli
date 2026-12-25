@@ -32,6 +32,18 @@ public func touch(_ phase: TouchPhase, x: Double, y: Double, normalized: Bool = 
     return ["phase": phase.rawValue, "x": x, "y": y, "normalized": normalized, "digitizer_x": nx, "digitizer_y": ny]
 }
 
+/// Both fingers go down, move or lift together, as in a pinch or a rotation.
+///
+/// Ported from vphone.
+public func twoFingerTouch(
+    _ phase: TouchPhase, first: (x: Double, y: Double), second: (x: Double, y: Double), normalized: Bool = false) throws -> [String: Any] {
+    try requirePointInput()
+    let a = try digitizerPoint(first.x, first.y, normalized: normalized), b = try digitizerPoint(second.x, second.y, normalized: normalized)
+    guard icli_hid_touch2(phase.bridgeValue, a.0, a.1, b.0, b.1) else { throw hidUnavailable }
+    let fingers = [(first, a), (second, b)].map { ["x": $0.0.x, "y": $0.0.y, "digitizer_x": $0.1.0, "digitizer_y": $0.1.1] }
+    return ["phase": phase.rawValue, "normalized": normalized, "fingers": fingers]
+}
+
 public func touchSequence(_ events: [TouchEvent], normalized: Bool = false) throws -> [String: Any] {
     try requirePointInput()
     try ensure((1 ... 10000).contains(events.count), "a sequence needs 1–10000 events")

@@ -11,6 +11,7 @@
 #include "IcliLaunchPrivate.h"
 #include "IcliInterfaceGeometry.h"
 #include "IcliSystemSettings.h"
+#include "IcliScreenControl.h"
 
 #ifdef __cplusplus
 extern "C" {
