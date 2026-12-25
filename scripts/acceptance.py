@@ -520,7 +520,12 @@ def install_ipa_container(d):
         finally: rem = apps('uninstall', bid, '--force')
         assert rem['method'] == 'container' and {ctr, data} <= set(rem['removed_containers']), rem
         app('info', bid, expected=1)
-        for p in (ctr, data): assert not d.test('-e', p, sudo=True), f'{p} still exists'
+        for p in (ctr, data):
+            if not d.test('-e', p, sudo=True): continue
+            # SpringBoard may write the picture of a launch only now, and makes the folder for it again.
+            left = [f for f in d.ok(['find', d.sh(p), '-type', 'f'], sudo=True).stdout.splitlines() if '/Library/SplashBoard/' not in f]
+            assert p == data and not left, f'{p} still exists: {left}'
+            d.rm(p, sudo=True, recursive=True); d.observations.append('SpringBoard wrote its launch picture into the data container after icli had removed it.')
     d.fixture()
 
 @case('crash_report_roundtrip', 'logs', ['log crashes', 'log crash'], fixture=True)
@@ -1031,6 +1036,10 @@ def app_network(d):
     assert pol['kCTCellularDataUsagePolicy'] == pol['kCTWiFiDataUsagePolicy'] == 'kCTCellularDataUsagePolicyAlwaysAllow'
     net('get', 'not a bundle id', expected=1); d.fixture(); d.open('network-probe')
     assert d.state()['network_bytes'] > 0, 'TestHost could not use the network after the repair'
+    # The probe can make iOS ask about the local network. Left there, the question takes the touches of whatever runs next.
+    asked = lambda: [e['label'] for e in d.cli('ui', 'tree', expected=None).get('elements', []) if e.get('system') and e['role'] == 'button']
+    if yes := next((label for label in poll(asked, 3, 0.5) if label in ('OK', 'Allow')), None):
+        d.cli('ui', 'tap', yes, '--match', 'exact'); poll(asked, 5, 0.5, pred=lambda shown: not shown, msg=lambda shown: f'the question stays: {shown}')
 
 @case('system_apps_visibility', 'system', ['sb system-apps get', 'sb system-apps set'])
 def system_apps(d):
