@@ -157,9 +157,10 @@ public final class StaticHostNames: @unchecked Sendable {
             try check(replies.error ?? DNSServiceErrorType(kDNSServiceErr_NoError), "the names")
         } catch { withdraw(); throw error }
         entries = wanted
-        replies.onLoss { [weak self] in
+        replies.onLoss { [weak self, weak replies] in
+            guard let self, let replies else { return }
             // Not on `queue`: closing the connection waits for it.
-            DispatchQueue.global(qos: .utility).async { self?.registerAgain(wanted, after: replies) }
+            DispatchQueue.global(qos: .utility).async { self.registerAgain(wanted, after: replies) }
         }
     }
 
