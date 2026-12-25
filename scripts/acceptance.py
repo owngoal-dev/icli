@@ -610,8 +610,10 @@ def accessibility_settings(d):
 
 @case('audio_buttons', 'controls', ['button volume-up', 'button volume-down', 'button mute'], fixture='audio-start')
 def audio_buttons(d):
-    assert d.state()['audio_playing']
     vget = lambda: d.cli('device', 'volume', 'get')
+    if not d.state()['audio_playing']:
+        # iOS 15 starts no sound on a virtual device without an audio device; later systems pretend to.
+        assert 0 <= vget()['volume'] <= 1; return d.observations.append('iOS let TestHost play no sound, so there was no active volume for the buttons to change.')
     d.defer(d.open, 'audio-stop'); d.defer(d.cli, 'device', 'volume', 'set', str(vget()['volume']))
     d.cli('device', 'volume', 'set', '0.5'); d.cli('button', 'volume-up')
     assert (inc := vget()['active_volume']) > 0.5, inc
@@ -1019,7 +1021,10 @@ def app_refresh(d):
 
 @case('app_network_policy', 'apps', ['app network get', 'app network repair'])
 def app_network(d):
-    net = d.sub('app', 'network'); before = net('get', BUNDLE)
+    net = d.sub('app', 'network')
+    if not d.cli('svc', 'status', 'com.apple.CommCenter')['loaded']:
+        assert 'CoreTelephony' in net('get', BUNDLE, expected=1)['message']; return d.observations.append('CommCenter, which keeps the network policy of apps, does not run on this device.')
+    before = net('get', BUNDLE)
     assert before['bundle_id'] == BUNDLE and isinstance(before['allowed'], bool) and 'kCTWiFiDataUsagePolicy' in before['policy'], before
     chk(net('repair', BUNDLE, sudo=True), allowed=True, changed=not before['allowed'])
     pol = net('get', BUNDLE)['policy']
