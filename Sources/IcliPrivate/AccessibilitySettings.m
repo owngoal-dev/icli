@@ -1,5 +1,6 @@
 #import "IcliPrivate.h"
 #import "IcliJSON.h"
+#import "Settle.h"
 
 // Ported from vphone: libAccessibility's getter and setter for each setting.
 typedef struct { const char *feature, *getter, *setter; } SettingRow;
@@ -48,12 +49,17 @@ char *icli_ax_settings_json(void) {
     if (size) features[@(kTextSize.feature)] = size; else [unavailable addObject:@(kTextSize.feature)];
     return icli_json(@{@"features": features, @"unavailable": unavailable});
 }
+// The system can take a setting back a moment after it was stored, so only a later reading counts. iOS 15 keeps
+// values it has read and hears of changes through the main run loop, which a command does not run by itself.
+static const CFTimeInterval kSettling = 2;
+
 bool icli_ax_setting_set(const char *feature, bool enabled) {
     void *getter = NULL, *setter = NULL;
     for (size_t i = 0; feature && i < COUNT(kSwitches); i++) {
         if (strcmp(kSwitches[i].feature, feature) != 0) continue;
         if (!resolve(&kSwitches[i], &getter, &setter)) return false;
         ((void (*)(Boolean))setter)(enabled);
+        icli_settle(kSettling);
         return true;
     }
     return false;
@@ -64,6 +70,7 @@ bool icli_ax_text_size_set(const char *name) {
         if (strcmp(kTextSizes[i].name, name) != 0) continue;
         if (!resolve(&kTextSize, &getter, &setter)) return false;
         ((void (*)(CFStringRef))setter)(kTextSizes[i].stored);
+        icli_settle(kSettling);
         return true;
     }
     return false;

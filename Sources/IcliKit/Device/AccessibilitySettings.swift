@@ -41,8 +41,6 @@ public func setTextSize(_ size: TextSize) throws -> [String: Any] {
 private func apply<T: Equatable>(_ key: String, _ value: T, _ set: () throws -> Bool) throws -> [String: Any] {
     let missing = IcliError.unavailable("\(key) is not available on this system")
     guard try storedValue(key) != nil, try set() else { throw missing }
-    // The system can take a setting back a moment after it was stored, so only the later reading counts.
-    Thread.sleep(forTimeInterval: 2)
     let settled = try storedValue(key) as? T
     guard settled == value else {
         throw IcliError.unavailable("the system changed \(key) back to \(settled.map { "\($0)" } ?? "an unknown value") after it was set to \(value)")

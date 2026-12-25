@@ -143,6 +143,15 @@ class Device:
     def open(self, action, wait=0, **kw): self.cli('url', 'open', 'icli-test://' + action, **kw); wait and time.sleep(wait)
     def fixture(self, action='reset'): self.cli('app', 'launch', BUNDLE); time.sleep(0.3); self.open(action, 0.3)
     def after(self, wait, *args, **kw): self.cli(*args, **kw); time.sleep(wait); return self.state()
+    def text_after(self, text, *args, **kw):
+        """Runs icli and gives TestHost time for `text`: the keyboard's first use on a new device is slow."""
+        self.cli(*args, **kw); return poll(self.state, 5, 0.25, pred=lambda s: s['text'] == text)
+    def paste(self, text):
+        """cmd+V. From iOS 16 on the system asks before an app may read what another one copied."""
+        self.cli('input', 'key', 'cmd+v'); time.sleep(0.3)
+        if self.state()['text'] != text and self.cli('ui', 'tap', 'Allow Paste', expected=None).get('error') is None:
+            self.observations.append('The system asked whether TestHost may paste, and the case allowed it.')
+        return poll(self.state, 5, 0.25, pred=lambda s: s['text'] == text)
     def frontmost(self): return self.cli('app', 'frontmost')
     def running(self): return self.cli('app', 'running')['apps']
     def pids(self, name, **kw): return [p['pid'] for p in self.cli('proc', 'list', '--filter', name, **kw).get('processes', []) if p['name'] == name]
@@ -353,10 +362,10 @@ def two_finger_touch(d):
 @case('unicode_input', 'input', ['input paste', 'input type', 'input key'], fixture='reset')
 def unicode_input(d):
     with focused(d):
-        assert (st := d.after(0.3, 'input', 'paste', 'AbC 123 !@# 中文 🌱'))['text'] == 'AbC 123 !@# 中文 🌱', st
+        assert (st := d.text_after('AbC 123 !@# 中文 🌱', 'input', 'paste', 'AbC 123 !@# 中文 🌱'))['text'] == 'AbC 123 !@# 中文 🌱', st
         d.cli('input', 'key', 'cmd+a')
         assert d.after(0.2, 'input', 'key', 'backspace')['text'] == ''
-        assert (st := d.after(0.3, 'input', 'type', 'XyZ!? 中文', '--delay-ms', '20'))['text'] == 'XyZ!? 中文', st
+        assert (st := d.text_after('XyZ!? 中文', 'input', 'type', 'XyZ!? 中文', '--delay-ms', '20'))['text'] == 'XyZ!? 中文', st
         assert d.after(0.2, 'input', 'key', 'enter')['text'].endswith('\n')
 
 @case('raw_hid_events', 'input', ['input hid'])
@@ -372,8 +381,18 @@ def raw_hid_events(d):
     vol = lambda: d.cli('device', 'volume', 'get')['volume']
     before = vol(); first, second = ('0xEA', '0xE9') if before >= 1 else ('0xE9', '0xEA')
     d.defer(d.cli, 'device', 'volume', 'set', str(before), expected=None)
-    hid('0x0C', first); time.sleep(0.4); assert vol() != before, f'volume stayed at {before}'
-    hid('12', second); time.sleep(0.4); assert abs(vol() - before) < 0.01
+    def press(usage):
+        """The key's lines in SpringBoard's log: it changes no volume on a device without an audio route."""
+        with ThreadPoolExecutor(1) as pool:
+            log = pool.submit(d.cli, 'log', 'syslog', '--seconds', '3', '--process', 'SpringBoard', '--message-contains', 'olume')
+            time.sleep(1.2); hid('0x0C' if usage == first else '12', usage); return ' '.join(e['message'] for e in log.result()['entries'])
+    said = press(first)
+    if vol() == before and 'only if the current route has volume control' in said:
+        assert 'volumeIncreasePress down:YES' in said or 'volumeDecreasePress down:YES' in said, said
+        d.observations.append('SpringBoard received the volume key and refused the change: this device has no audio route.')
+    else:
+        assert vol() != before, f'volume stayed at {before}'
+        press(second); assert abs(vol() - before) < 0.01
     d.fail('0 4', '7 0x10000', '7 zz', '7 4 --down --up', prefix=('input', 'hid'))
 
 @case('clipboard_roundtrip', 'input', ['clipboard get', 'clipboard set'])
@@ -384,7 +403,7 @@ def clipboard(d):
     for text in ('clipboard 中文 🌱', ''):
         cb('set', text); assert cb('get')['text'] == text and d.frontmost()['bundle_id'] == BUNDLE
         time.sleep(0.3); d.fixture()
-        with focused(d): assert d.after(0.3, 'input', 'key', 'cmd+v')['text'] == text
+        with focused(d): assert (st := d.paste(text))['text'] == text, st
 
 @case('clipboard_image_and_metadata', 'input', ['clipboard get', 'clipboard set'])
 def clipboard_image(d):
@@ -1088,13 +1107,15 @@ def environment(d):
 def boot_logo(d):
     mark, out = tmp('mark', '.jpg'), tmp('bootlogo', '.jp2'); d.defer(d.rm, mark, out)
     d.cli('screen', 'shot', '--output', mark); sc = d.cli('screen', 'info')
-    short, long = sorted((round(sc['width'] * sc['scale']), round(sc['height'] * sc['scale'])))
+    # The boot logo has the panel's pixels. These two phones draw at 1125 x 2436 and scale down to theirs.
+    scale, (short, long) = sc['scale'], sorted((round(sc['width'] * sc['scale']), round(sc['height'] * sc['scale'])))
+    if d.cli('device', 'info')['model'] in ('iPhone13,1', 'iPhone14,4'): scale, short, long = 2.88, 1080, 2340
     for dark in (True, False):
         r = chk(d.cli('device', 'bootlogo', '--mark', mark, '--output', out, *(['--dark'] if dark else [])), format='public.jpeg-2000', width=short, height=long)
-        assert r['bytes'] > 1000 and max(r['mark_pixels']) == round(128 * sc['scale']), r
+        assert r['bytes'] > 1000 and max(r['mark_pixels']) == round(128 * scale), r
         assert (head := d.b64read(out, '--limit', '12')) == b'\x00\x00\x00\x0cjP  \r\n\x87\n', head
     custom = chk(d.cli('device', 'bootlogo', '--mark', mark, '--output', out, '--width', '640', '--height', '480', '--mark-points', '64'), width=640, height=480)
-    assert max(custom['mark_pixels']) == round(64 * sc['scale']), custom
+    assert max(custom['mark_pixels']) == round(64 * scale), custom
     d.cli('device', 'bootlogo', '--mark', '/tmp/icli-no-mark.png', '--output', out, expected=1)
 
 def wait_for_reconnect(d, seconds):
@@ -1332,7 +1353,10 @@ def springboard_restart(d):
     poll(lambda: (d.cli('button', 'wake', expected=None), time.sleep(1), d.pids('SpringBoard', expected=None))[2], 30, 0, pred=lambda a: a and a != before, msg='SpringBoard did not restart')
     assert awake(info := d.cli('screen', 'info')), info
     trigger(d.pids('SpringBoard'), 'sb respring as root', sudo=True)
-    d.wake_until(30, 1, unlocked_only=True); assert d.cli('screen', 'info')['locked'] is False
+    def settled():
+        """iOS 26 and later answer "unlocked" for some seconds, until the new SpringBoard shows its lock screen."""
+        d.wake_until(30, 1, unlocked_only=True); time.sleep(4); return d.cli('screen', 'info')
+    poll(settled, 60, 0, pred=lambda i: i['locked'] is False, msg='the device stays locked after sb respring as root')
 
 def unsigned_code(binary):
     magic, _, _, _, count, _, _, _ = struct.unpack('<8I', binary[:32])

@@ -156,6 +156,19 @@ char *icli_display_modes_json(void) {
     // FrontBoard delivers the first layout through this run loop, so yield to it.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self sample]; });
 }
+/// The display's pixels over its points, for systems whose FrontBoard does not say the scale (iOS 15).
+- (NSNumber *)pointScaleOf:(NSDictionary *)row {
+    NSDictionary *points = row[@"reference_bounds"];
+    if (![points isKindOfClass:NSDictionary.class]) return nil;
+    double width = [points[@"width"] doubleValue], height = [points[@"height"] doubleValue];
+    for (NSDictionary *display in self.displays) {
+        NSDictionary *pixels = display[@"bounds"];
+        if (![display[@"displayId"] isEqual:row[@"display_id"]] || ![pixels isKindOfClass:NSDictionary.class] || width <= 0 || height <= 0) continue;
+        double scale = [pixels[@"width"] doubleValue] / width;
+        if (scale > 0 && fabs(scale - [pixels[@"height"] doubleValue] / height) < 0.001) return @(scale);
+    }
+    return nil;
+}
 - (NSDictionary *)mainDisplay {
     NSMutableSet *missing = self.missing;
     id layout = objectFrom(self.monitor, @"currentLayout", missing);
@@ -171,6 +184,7 @@ char *icli_display_modes_json(void) {
     row[@"hardware_identifier"] = jsonValue(configuration, @"hardwareIdentifier", missing);
     row[@"point_scale"] = jsonValue(configuration, @"pointScale", missing);
     row[@"display_id"] = jsonValue(identity, @"displayID", missing) ?: jsonValue(configuration, @"displayID", missing);
+    if (![row[@"point_scale"] isKindOfClass:NSNumber.class]) row[@"point_scale"] = [self pointScaleOf:row];
     BOOL complete = YES;
     for (NSString *key in @[@"bounds", @"reference_bounds"])
         complete = complete && [row[key] isKindOfClass:NSDictionary.class] && [row[key][@"width"] doubleValue] > 0 && [row[key][@"height"] doubleValue] > 0;

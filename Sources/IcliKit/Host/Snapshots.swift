@@ -16,6 +16,8 @@ public func deleteAPFSSnapshots(mount: String = "/", name: String? = nil, prefix
     let selection = try SnapshotPolicy.Selection(name: name, prefix: prefix), before = try snapshotNames(mount)
     var deleted: [String] = [], gone: [String] = []
     for snapshot in selection.targets(in: before) {
+        // iOS 15 to 17 call a name that is not there an unsupported operation.
+        guard before.contains(snapshot) else { gone.append(snapshot); continue }
         switch icli_apfs_snapshot_delete(mount, snapshot) {
         case 0: deleted.append(snapshot)
         case ENOENT: gone.append(snapshot)

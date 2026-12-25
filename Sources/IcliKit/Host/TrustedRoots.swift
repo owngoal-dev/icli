@@ -127,6 +127,8 @@ struct TrustStore {
     private func roots(in store: OpaquePointer) throws -> [Root] {
         let (status, contents) = copyAll(store)
         if status == errSecParam { return [] } // trustd's answer for a store without certificates
+        // iOS 15 gives a store for the admin domain, but none of its operations.
+        if status == errSecUnimplemented { throw IcliError.unavailable("This system does not have this trust domain.") }
         guard status == errSecSuccess else { throw IcliError.failed("The trust store could not be read. SecTrustStoreCopyAll: \(Self.text(status))") }
         return try (contents as? [Any] ?? []).map { element in
             // Each element is [certificate DER, trust settings].
