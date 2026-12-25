@@ -166,8 +166,8 @@ static NSDictionary *elementAtResult(int pid, int shell, double x, double y) {
 static char *runAXQuery(NSDictionary *(^query)(void), BOOL (^isEmpty)(NSDictionary *)) {
     BOOL enabled = enableSwitches();
     NSDictionary *r = query();
-    // Retry once when this query just enabled AX so the target app finishes loading its bundles.
-    if (enabled && isEmpty(r)) { usleep(400000); r = query(); }
+    // The app loads its bundles once this query has enabled AX. Until then it has nothing, or answers an error: give that 2 s.
+    for (int i = 0; enabled && isEmpty(r) && i < (r[@"error"] || r[@"app_error"] ? 5 : 1); i++) { usleep(400000); r = query(); }
     return icli_json(r);
 }
 char *icli_ax_elements_json(int pid, int shell, int max_elements) {

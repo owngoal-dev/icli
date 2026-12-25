@@ -300,6 +300,13 @@ def ax_waits(d):
     for cmd, key, vis in (('wait', 'found', True), ('wait-gone', 'disappeared', False)):
         d.open('toggle'); assert d.cli('ui', cmd, 'Ready element', '--timeout', '4')[key] and bool(d.state()['delayed_visible']) is vis
     d.cli('ui', 'wait', 'Never appears', '--timeout', '0.2', expected=1)
+    # The switches icli turns on to read the elements go back also when a signal ends it.
+    switches = lambda: [d.cli('prefs', 'read', 'com.apple.Accessibility', key).get('value') or 0 for key in ('ApplicationAccessibilityEnabled', 'AutomationEnabled')]
+    if switches() != [0, 0]: return d.observations.append('Accessibility was on before the case, so it does not show whether icli turns it off after a signal.')
+    binary = d.sh(d.binary)
+    ended = d.run(f"{binary} ui wait 'Never appears' --timeout 20 >/dev/null 2>&1 & p=$!; sleep 2; {binary} prefs read com.apple.Accessibility AutomationEnabled; kill -TERM $p; wait $p; echo status $?").stdout
+    assert '"value" : 1' in ended and 'status 143' in ended, ended
+    assert switches() == [0, 0], 'icli left the accessibility switches on after SIGTERM'
 @case('touch_tap', 'gestures', ['screen tap'], fixture=True)
 def touch_tap(d): assert d.after(0.2, 'screen', 'tap', '100', '245')['counter'] == 1
 @case('touch_double_and_long', 'gestures', ['screen double-tap', 'screen long-press'], fixture=True)
@@ -561,7 +568,7 @@ def lock_screen_unlock(d):
     d.observations.append(f'device unlock on a lit, unlocked device took {time.monotonic() - t0:.1f} s.')
     if (pc := d.check_passcode('device unlock ran only on the unlocked device.')) is None: return
     try:
-        d.cli('button', 'power')
+        assert d.cli('button', 'power')['screen_off'], 'button power returned before the screen was off'
         poll(lambda: (i := d.cli('screen', 'info'))['screen_off'] and i['locked'], 5, msg='the device did not turn off and lock after button power')
         if pc:
             assert unlock(expected=2)['error'] == 'device_locked' and d.cli('screen', 'info')['locked']
@@ -755,6 +762,10 @@ def extended_apps(d):
     assert BUNDLE in json.dumps(app('handlers', 'icli-test://reset')) and 'icli-test' in app('schemes')['schemes'][BUNDLE]
     assert chk(app('binary', BUNDLE), encrypted=False)['executable'].endswith('IcliTestHost')
     chk(app('data', BUNDLE), bundle_id=BUNDLE); assert any(pid > 0 for pid in d.pids('IcliTestHost'))
+    # A URL no app declares, given to an app by name: the system opens the app, or icli says why it did not.
+    app('open', 'prefs:root=General', '--bundle', 'com.apple.Preferences'); d.defer(d.fixture)
+    poll(d.frontmost, 5, pred=lambda front: front['bundle_id'] == 'com.apple.Preferences', msg='Settings did not open the URL it was given')
+    assert 'no.such.app did not open' in app('open', 'icli-test://reset', '--bundle', 'no.such.app', expected=1)['message']
 
 @case('rotation_and_lock', 'controls', ['device rotation get', 'device rotation set', 'device rotation lock get', 'device rotation lock set'], fixture=True)
 def rotation(d):
@@ -922,7 +933,8 @@ def launchd_services(d):
         assert ks['running'] and ks['pid'] != st['pid'], ks
         # A service of the system, which starts again when it is next needed; a signal it ignores by default.
         system = next(r for r in svc('list')['services'] if r['label'] == 'com.apple.cfprefsd.xpc.daemon' and r.get('pid', 0) > 0)
-        chk(svcs('kill', 'WINCH', system['label']), accepted=True, signal=28); assert svc('status', system['label'])['pid'] == system['pid']
+        chk(sent := svcs('kill', 'WINCH', system['label']), accepted=True, signal=28, unchanged=False); assert svc('status', system['label'])['pid'] == system['pid']
+        assert sent['method'] in ('launchd', 'kill') and 'not permitted' not in sent['message'], sent
         svcs('kill', 'WINCH', 'dev.owngoal.icli.no-such-service', expected=1)
         assert svcs('stop', label)['accepted'] is True; time.sleep(1); assert svcs('start', label)['accepted'] is True
         ek = 'ICLI_ACCEPTANCE_' + uuid.uuid4().hex.upper()

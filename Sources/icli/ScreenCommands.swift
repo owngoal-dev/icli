@@ -126,7 +126,7 @@ struct Screen: ParsableCommand {
         @OptionGroup var output: OutputOptions; @Option var lang: [String] = ["zh-Hans", "en-US"]; @Option var minConfidence: Float = 0.3
         func run() { emit(output) { try recognizeScreen(languages: lang, minConfidence: minConfidence) } }
     }
-    struct Describe: ParsableCommand { @OptionGroup var output: OutputOptions; func run() { emit(output) { try describeScreen() } } }
+    struct Describe: ParsableCommand { @OptionGroup var output: OutputOptions; func run() { emitElements(output) { try describeScreen() } } }
 }
 
 struct Button: ParsableCommand {
@@ -186,33 +186,37 @@ struct ElementOptions: ParsableArguments {
     func selector() throws -> ElementSelector { try ElementSelector(text: text, identifier: identifier, role: role, match: match, index: index) }
 }
 
+private func emitElements(_ output: OutputOptions, _ body: () throws -> [String: Any]) {
+    restoringSwitchesOnSignal { emit(output, body) }
+}
+
 struct UI: ParsableCommand {
     static let configuration = cfg("Accessibility / OCR elements", subcommands: [Tree.self, At.self, Tap.self, Wait.self, WaitGone.self])
     struct Tree: ParsableCommand {
         @OptionGroup var output: OutputOptions
         @Option var maxElements: Int = 250; @Option var limit: Int?
         @Flag var includeOffscreen = false; @Flag var clickableOnly = false
-        func run() { emit(output) { try uiElements(maxElements: maxElements, visibleOnly: !includeOffscreen, clickableOnly: clickableOnly, limit: limit) } }
+        func run() { emitElements(output) { try uiElements(maxElements: maxElements, visibleOnly: !includeOffscreen, clickableOnly: clickableOnly, limit: limit) } }
     }
     struct At: ParsableCommand {
         @OptionGroup var output: OutputOptions; @Argument var x: Double
         @Argument var y: Double
-        func run() { emit(output) { try elementAt(x: x, y: y) } }
+        func run() { emitElements(output) { try elementAt(x: x, y: y) } }
     }
     struct Tap: ParsableCommand {
         @OptionGroup var output: OutputOptions; @OptionGroup var selection: ElementOptions
-        func run() { emit(output) { try tapElement(selection.selector()) } }
+        func run() { emitElements(output) { try tapElement(selection.selector()) } }
     }
     struct Wait: ParsableCommand {
         @OptionGroup var output: OutputOptions; @OptionGroup var selection: ElementOptions
         @Option var timeout: Double = 10; @Option var interval: Double = 0.3
-        func run() { emit(output) { try waitForElement(selection.selector(), appear: true, timeout: timeout, interval: interval) } }
+        func run() { emitElements(output) { try waitForElement(selection.selector(), appear: true, timeout: timeout, interval: interval) } }
     }
     struct WaitGone: ParsableCommand {
         static let configuration = cfg(commandName: "wait-gone")
         @OptionGroup var output: OutputOptions; @OptionGroup var selection: ElementOptions
         @Option var timeout: Double = 10; @Option var interval: Double = 0.3
-        func run() { emit(output) { try waitForElement(selection.selector(), appear: false, timeout: timeout, interval: interval) } }
+        func run() { emitElements(output) { try waitForElement(selection.selector(), appear: false, timeout: timeout, interval: interval) } }
     }
 }
 

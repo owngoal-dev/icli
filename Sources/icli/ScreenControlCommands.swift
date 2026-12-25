@@ -4,8 +4,8 @@ import IcliKit
 extension Device {
     struct Unlock: ParsableCommand {
         static let configuration = cfg(
-            "Light the display and dismiss the Lock Screen of a device without a passcode",
-            discussion: "With a passcode set it changes nothing and answers device_locked. No passcode is ever tried."
+            "Light the display and dismiss the Lock Screen",
+            discussion: "While the device asks for a passcode it changes nothing and answers device_locked. It never tries one; `icli device passcode unlock` does."
         )
         @OptionGroup var output: OutputOptions
         @Option(help: "Seconds to wait for the Home Screen, 1 to 60.") var timeout: Double = 10

@@ -16,7 +16,8 @@ private func serviceAction(
     let result = try decode(call(), action: action, benign: benign), status = result["status"] as? Int ?? 0
     var payload: [String: Any] = [
         "action": action, "label": label, "accepted": true,
-        "unchanged": benign.contains(status), "launchd_status": status, "message": result["message"] as? String ?? "",
+        "unchanged": benign.contains(status), "launchd_status": status,
+        "message": status == 0 ? "" : result["message"] as? String ?? "",
     ]
     if let pid = result["pid"] as? Int, pid > 0 { payload["pid"] = pid }
     if let domain = result["domain"] as? String, !domain.isEmpty { payload["domain"] = domain }
@@ -174,11 +175,12 @@ public func signalService(_ label: String, signal: String) throws -> [String: An
     try validateServiceLabel(label)
     let number = try parseSignal(signal), refused = Int(EPERM)
     var result = try serviceAction(label, "kill", benign: geteuid() == 0 ? [refused] : []) { icli_launchd_kill_json(label, number) }
+    result["method"] = "launchd"
     if result["launchd_status"] as? Int == refused {
         // From iOS 17 on launchd passes on no signal to the system's own services, not even root's; the kernel does.
         guard let pid = try serviceStatus(label)["pid"] as? Int, pid > 0 else { throw IcliError.failed("\(label) is not running") }
         try ensure(Darwin.kill(pid_t(pid), number) == 0, "cannot signal \(label): \(errnoMessage())")
-        result["pid"] = pid; result["unchanged"] = false
+        result.merge(["pid": pid, "unchanged": false, "method": "kill", "message": "launchd does not signal this service; icli signalled its process"]) { $1 }
     }
     result["signal"] = number; return result
 }

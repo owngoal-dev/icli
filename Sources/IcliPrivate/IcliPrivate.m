@@ -419,7 +419,7 @@ bool icli_open_url(const char *url) {
     NSURL *u = text ? [NSURL URLWithString:text] : nil;
     if (!u) return false;
 #if TARGET_OS_TV
-    return icli_frontboard_open_url(u, nil);
+    return icli_frontboard_open_url(u);
 #else
     if (pSBSOpenSensitiveURLAndUnlock) return pSBSOpenSensitiveURLAndUnlock((__bridge CFURLRef)u, 1);
     id ws = icli_ls_workspace(); SEL sel = @selector(openSensitiveURL:withOptions:);

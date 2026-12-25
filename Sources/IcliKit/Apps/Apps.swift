@@ -158,8 +158,11 @@ public func appHandlers(_ urlOrScheme: String) throws -> [String: Any] {
 }
 
 public func openAppURL(_ url: String, bundleID: String?) throws -> [String: Any] {
-    try ensure(icli_open_url_in_app(url, bundleID), "open failed: \(url)")
-    var payload: [String: Any] = ["url": url]; if let bundleID { payload["bundle_id"] = bundleID }; return payload
+    guard let bundleID, !bundleID.isEmpty else { return try openURL(url) }
+    var refusal: UnsafeMutablePointer<CChar>?
+    let opened = icli_open_url_in_app(url, bundleID, &refusal), reason = takeCString(refusal)
+    try ensure(opened, "\(bundleID) did not open \(url)" + (reason.map { ": \($0)" } ?? ""))
+    return ["url": url, "bundle_id": bundleID]
 }
 
 public func appURLSchemes() throws -> [String: Any] {

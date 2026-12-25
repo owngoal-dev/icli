@@ -14,5 +14,9 @@ struct Tests: ParsableCommand {
             throw ValidationError("Expected layout must be rootless, roothide, or rootful.")
         }
     }
-    func run() { emitLocked(output) { try runSelfTests(expectedLayout: expectLayout, registrationFixture: registrationFixture) } }
+    func run() {
+        restoringSwitchesOnSignal {
+            emitLocked(output) { try runSelfTests(expectedLayout: expectLayout, registrationFixture: registrationFixture) }
+        }
+    }
 }

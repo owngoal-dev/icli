@@ -7,9 +7,9 @@ import IcliSystem
 /// Two unlocks at once would press Home over each other.
 private let unlocking = NSLock()
 
-/// Lights the display and dismisses the Lock Screen of a device without a
-/// passcode, doing only what the present state needs. Throws
-/// `IcliError.locked` when a passcode is set; none is ever tried.
+/// Lights the display and dismisses the Lock Screen, doing only what the
+/// present state needs. Throws `IcliError.locked` while a passcode is asked
+/// for; none is ever tried.
 ///
 /// Ported from vphone.
 public func unlockScreen(timeout: Double = 10) throws -> [String: Any] {
@@ -25,20 +25,17 @@ public func unlockScreen(timeout: Double = 10) throws -> [String: Any] {
     func remaining() -> TimeInterval { max(0, deadline - ProcessInfo.processInfo.systemUptime) }
 
     let before = try startingLockStatus(timeout: timeout)
-    if before.locked, icli_passcode_set() { throw IcliError.locked }
+    if before.locked, passcodeNeeded() { throw IcliError.locked }
     if before.screen_off {
         _ = icli_undim_screen()
         let lit = try pollLockStatus(timeout: min(0.5, remaining())) { !$0.screen_off }
         // iOS 27.1 refuses that call. On a dark display the side button only wakes it.
-        if !lit {
-            _ = try pressButton("power")
-            _ = try pollLockStatus(timeout: min(1, remaining())) { !$0.screen_off }
-        }
+        if !lit { _ = try pressButton("power") }
     }
     // The press that arrives while the display is still coming up is lost, so repeat it.
     while icli_lock_status().locked {
         // A display that has just gone dark can lock only now.
-        if icli_passcode_set() { throw IcliError.locked }
+        if passcodeNeeded() || (remaining() <= 0 && icli_passcode_set()) { throw IcliError.locked }
         try ensure(remaining() > 0, "the Lock Screen did not dismiss in time")
         _ = try pressButton("home")
         _ = try pollLockStatus(timeout: min(0.6, remaining())) { !$0.locked }
@@ -49,6 +46,13 @@ public func unlockScreen(timeout: Double = 10) throws -> [String: Any] {
 }
 
 #if !os(tvOS)
+/// A passcode is asked for only while the keybag is locked. After `device passcode
+/// unlock` the Lock Screen goes away as on a device without one.
+private func passcodeNeeded() -> Bool {
+    guard icli_passcode_set() else { return false }
+    return (try? keybagInfo())?["lock_state"] as? Int != 0
+}
+
 private func pollLockStatus(timeout: TimeInterval, _ check: (IcliLockStatus) -> Bool) throws -> Bool {
     try pollDeviceCondition(timeout: timeout, interval: 0.1) { check(icli_lock_status()) }
 }
