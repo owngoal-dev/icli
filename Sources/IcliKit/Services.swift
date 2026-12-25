@@ -150,8 +150,14 @@ public func kickstartService(_ label: String, kill: Bool) throws -> [String: Any
 }
 public func signalService(_ label: String, signal: String) throws -> [String: Any] {
     try validateServiceLabel(label)
-    let number = try parseSignal(signal)
-    var result = try serviceAction(label, "kill") { icli_launchd_kill_json(label, number) }
+    let number = try parseSignal(signal), refused = Int(EPERM)
+    var result = try serviceAction(label, "kill", benign: geteuid() == 0 ? [refused] : []) { icli_launchd_kill_json(label, number) }
+    if result["launchd_status"] as? Int == refused {
+        // From iOS 17 on launchd passes on no signal to the system's own services, not even root's; the kernel does.
+        guard let pid = try serviceStatus(label)["pid"] as? Int, pid > 0 else { throw IcliError.failed("\(label) is not running") }
+        try ensure(Darwin.kill(pid_t(pid), number) == 0, "cannot signal \(label): \(errnoMessage())")
+        result["pid"] = pid; result["unchanged"] = false
+    }
     result["signal"] = number; return result
 }
 

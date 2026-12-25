@@ -901,6 +901,10 @@ def launchd_services(d):
         # KeepAlive waits out launchd's 10 s minimum runtime before restarting.
         ks = poll(lambda: svc('status', label), 15, 1, pred=lambda s: s['running'], sleep_first=True)
         assert ks['running'] and ks['pid'] != st['pid'], ks
+        # A service of the system, which starts again when it is next needed; a signal it ignores by default.
+        system = next(r for r in svc('list')['services'] if r['label'] == 'com.apple.cfprefsd.xpc.daemon' and r.get('pid', 0) > 0)
+        chk(svcs('kill', 'WINCH', system['label']), accepted=True, signal=28); assert svc('status', system['label'])['pid'] == system['pid']
+        svcs('kill', 'WINCH', 'dev.owngoal.icli.no-such-service', expected=1)
         assert svcs('stop', label)['accepted'] is True; time.sleep(1); assert svcs('start', label)['accepted'] is True
         ek = 'ICLI_ACCEPTANCE_' + uuid.uuid4().hex.upper()
         for fn, a, w in (
