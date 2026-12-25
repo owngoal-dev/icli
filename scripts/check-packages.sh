@@ -6,6 +6,8 @@ python3 scripts/check-repo-invariants.py
 ./scripts/test-idroid-wake.sh
 ./scripts/test-file-search.sh
 ./scripts/test-system-settings.sh
+./scripts/test-static-host-names.sh
+./scripts/test-service-ending.sh
 ./packaging/build-deb.sh rootless
 ./packaging/build-deb.sh roothide
 ./packaging/build-deb.sh tvos

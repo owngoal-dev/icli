@@ -13,9 +13,10 @@ import Foundation
 /// returns that address alone, at once, without a query on the wire or a cached
 /// answer. The hosts file itself is on the sealed, read-only system volume. The
 /// records end with the process, so a daemon keeps one `StaticHostNames`, gives
-/// it a path to save to and calls `restore` when it starts. When mDNSResponder
-/// goes away it takes the records with it; they are registered again once it is
-/// back, and `describe` says `registered: false` until then.
+/// it a path to save to and calls `restore` when it starts. mDNSResponder can be
+/// slow or not there yet when the names are set, and when it goes away it takes
+/// the records with it. They are registered as soon as it is ready, and
+/// `describe` says `registered: false` until then.
 ///
 /// Use names that end in `.local`. mDNSResponder of macOS 27 refuses every
 /// other name (kDNSServiceErr_BadParam); other systems were not tried.
@@ -43,13 +44,16 @@ public final class StaticHostNames: @unchecked Sendable {
     deinit { withdraw() }
 
     /// `{entries: [{address, names}], registered}`
-    public func describe() -> [String: Any] { lock.withLock { ["entries": entries.map(\.json), "registered": !isLost] } }
-    /// There are names, but mDNSResponder does not have them at present.
+    public func describe() -> [String: Any] {
+        lock.withLock { ["entries": entries.map(\.json), "registered": entries.isEmpty || replies?.isConfirmed == true] }
+    }
+    /// There are names, but no connection that asks mDNSResponder for them.
     private var isLost: Bool { connection == nil && !entries.isEmpty }
 
     /// Replaces every record with `list`, `[{address, names}]` with IPv4
-    /// addresses. An empty list withdraws them all. Adds `changed`. After an
-    /// error the names from before stay.
+    /// addresses. An empty list withdraws them all. Adds `changed`. Returns
+    /// after three seconds when mDNSResponder has not confirmed the names by
+    /// then. After an error the names from before stay.
     @discardableResult
     public func set(_ list: [[String: Any]]) throws -> [String: Any] {
         let wanted = try Self.parse(list)
@@ -85,14 +89,29 @@ public final class StaticHostNames: @unchecked Sendable {
 
     // MARK: Records
 
+    /// mDNSResponder did not take a record or a connection.
+    private struct Refusal: Error {
+        let code: DNSServiceErrorType, what: String
+        /// It is not running or went away, so the same request can succeed later.
+        var isAbsence: Bool { [kDNSServiceErr_ServiceNotRunning, kDNSServiceErr_DefunctConnection, kDNSServiceErr_Timeout].contains(Int(code)) }
+        var error: IcliError {
+            let hint = code == kDNSServiceErr_BadParam ? " Use names that end in .local." : ""
+            return .unavailable("mDNSResponder did not take \(what) (DNSServiceError \(code)).\(hint)")
+        }
+    }
+
     /// What mDNSResponder said about each record: one reply for every record.
     private final class Replies: @unchecked Sendable {
         let arrived = DispatchSemaphore(value: 0)
         private let lock = NSLock()
+        private var missing: Int
         private var refusal: DNSServiceErrorType?, lost: (@Sendable () -> Void)?
+        init(expected: Int) { missing = expected }
         var error: DNSServiceErrorType? { lock.withLock { refusal } }
+        var isConfirmed: Bool { lock.withLock { refusal == nil && missing <= 0 } }
         func add(_ code: DNSServiceErrorType) {
             let notify = lock.withLock { () -> (@Sendable () -> Void)? in
+                missing -= 1
                 guard code != kDNSServiceErr_NoError else { return nil }
                 refusal = refusal ?? code
                 defer { lost = nil }
@@ -115,12 +134,15 @@ public final class StaticHostNames: @unchecked Sendable {
             let before = entries, waiting = isLost
             withdraw()
             do { if !wanted.isEmpty { try register(wanted) } }
-            catch {
+            catch let refusal as Refusal where refusal.isAbsence {
+                entries = wanted
+                registerLater(wanted, generation: generation + 1, attempts: 60)
+            } catch {
                 if !before.isEmpty, waiting || (try? register(before)) == nil {
                     entries = before
                     if !waiting { registerLater(before, generation: generation, attempts: 60) }
                 }
-                throw error
+                throw (error as? Refusal)?.error ?? error
             }
             generation += 1
         }
@@ -134,16 +156,17 @@ public final class StaticHostNames: @unchecked Sendable {
         connection = nil; replies = nil; entries = []
     }
 
+    /// Throws only what mDNSResponder refuses. Records that it has not confirmed
+    /// after three seconds stay on the connection, where it takes them later.
     private func register(_ wanted: [Entry]) throws {
         func check(_ error: DNSServiceErrorType, _ what: String) throws {
-            guard error != kDNSServiceErr_NoError else { return }
-            let hint = error == kDNSServiceErr_BadParam ? " Use names that end in .local." : ""
-            throw IcliError.unavailable("mDNSResponder did not take \(what) (DNSServiceError \(error)).\(hint)")
+            if error != kDNSServiceErr_NoError { throw Refusal(code: error, what: what) }
         }
         var created: DNSServiceRef?
         try check(DNSServiceCreateConnection(&created), "a connection")
-        guard let created else { throw IcliError.unavailable("mDNSResponder did not take a connection.") }
-        let replies = Replies(), records = wanted.flatMap { entry in entry.names.map { (name: $0, address: Self.addressBytes(entry.address) ?? []) } }
+        guard let created else { throw Refusal(code: DNSServiceErrorType(kDNSServiceErr_Unknown), what: "a connection") }
+        let records = wanted.flatMap { entry in entry.names.map { (name: $0, address: Self.addressBytes(entry.address) ?? []) } }
+        let replies = Replies(expected: records.count)
         do {
             for (name, address) in records {
                 var record: DNSRecordRef?
@@ -160,9 +183,7 @@ public final class StaticHostNames: @unchecked Sendable {
         do {
             try check(DNSServiceSetDispatchQueue(created, queue), "the connection")
             let deadline = DispatchTime.now() + 3
-            for (name, _) in records {
-                guard replies.arrived.wait(timeout: deadline) == .success else { throw IcliError.unavailable("mDNSResponder did not confirm \(name) within 3 seconds.") }
-            }
+            for _ in records where replies.arrived.wait(timeout: deadline) == .timedOut { break }
             try check(replies.error ?? DNSServiceErrorType(kDNSServiceErr_NoError), "the names")
         } catch { withdraw(); throw error }
         entries = wanted
@@ -212,6 +233,7 @@ public func holdStaticHostNames(_ entries: [[String: Any]], seconds: TimeInterva
     guard seconds.isFinite, (0 ... 86_400).contains(seconds) else { throw IcliError.failed("seconds must be between 0 and 86400") }
     let end = ProcessInfo.processInfo.systemUptime + seconds, names = StaticHostNames()
     var result = try names.set(entries)
+    guard names.describe()["registered"] as? Bool == true else { throw IcliError.unavailable("mDNSResponder did not confirm the names within 3 seconds.") }
     let hosts = (result["entries"] as? [[String: Any]] ?? []).flatMap { $0["names"] as? [String] ?? [] }
     result["resolved"] = Dictionary(hosts.map { ($0, resolveIPv4($0, timeout: 5)) }, uniquingKeysWith: { $1 })
     result["seconds"] = seconds

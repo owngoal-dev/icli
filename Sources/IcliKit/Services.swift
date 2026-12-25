@@ -75,29 +75,33 @@ private func readServiceRows(_ targets: [(path: String, label: String)]) throws 
     }
 }
 
-// Wait for async unload teardown; if launchd could not terminate a running job (e.g. ENOTSUP on iDroid),
-// signal the remaining PID directly (SIGTERM then SIGKILL) so launchd can reap it and finish unloading.
+// launchd answers while the job is still ending: it has sent SIGTERM and gives the job its ExitTimeOut before SIGKILL.
+// Where launchd cannot end a job (ENOTSUP on iDroid) icli sends both signals itself, and leaves the job the same time.
 // A service that no domain was willing to unload keeps its process.
 private func waitForUnload(_ targets: [(path: String, label: String)], unknown: Set<String>) throws -> [[String: Any]] {
     var rows = try readServiceRows(targets)
-    if rows.allSatisfy({ $0["loaded"] as? Bool == false }) { return rows }
+    func remaining() -> [[String: Any]] {
+        rows.filter { $0["loaded"] as? Bool == true && !unknown.contains($0["path"] as? String ?? "") }
+    }
     func pollUnloaded(timeout: TimeInterval) throws -> Bool {
         try poll(timeout: timeout, interval: 0.1) { () -> Bool? in
             rows = try readServiceRows(targets)
-            return rows.allSatisfy({ $0["loaded"] as? Bool == false }) ? true : nil
+            return remaining().isEmpty ? true : nil
         } == true
     }
-    if try pollUnloaded(timeout: 2.0) { return rows }
-    let selfPID = Int(getpid())
-    func signalRemaining(_ sig: Int32) {
-        for row in rows where row["loaded"] as? Bool == true && !unknown.contains(row["path"] as? String ?? "") {
-            if let pid = row["pid"] as? Int, pid > 0, pid != selfPID { _ = Darwin.kill(pid_t(pid), sig) }
-        }
+    func signal(_ row: [String: Any], _ number: Int32) {
+        if let pid = row["pid"] as? Int, pid > 0, pid != Int(getpid()) { _ = Darwin.kill(pid_t(pid), number) }
     }
-    signalRemaining(SIGTERM)
-    if try pollUnloaded(timeout: 1.0) { return rows }
-    signalRemaining(SIGKILL)
-    _ = try pollUnloaded(timeout: 5.0)
+    if try remaining().isEmpty || pollUnloaded(timeout: 2) { return rows }
+    var limit: TimeInterval = 0
+    for row in remaining() {
+        let ending = ServiceEnding(description: (row["label"] as? String).flatMap { try? printService($0)["description"] as? String })
+        limit = max(limit, ending.exitTimeout)
+        if !ending.isSignalled { signal(row, SIGTERM) }
+    }
+    if try pollUnloaded(timeout: limit) { return rows }
+    remaining().forEach { signal($0, SIGKILL) }
+    _ = try pollUnloaded(timeout: 5)
     return rows
 }
 

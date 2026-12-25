@@ -236,8 +236,9 @@ char *icli_frontmost_app_json(void) {
     NSString *bid = runningBoardFocal(why, &shellRunning);
     if (bid.length) return frontJSON(bid, YES, @"runningboard", nil);
 #if !TARGET_OS_TV
-    // All candidate handles readable and none focal => Home/Lock Screen (SpringBoard); stay unverified if shell absent or any handle failed.
-    if (shellRunning && !why[@"handle_error"] && [why[@"reason"] isEqualToString:@"no_focal_app"])
+    // All candidate handles readable and none focal => Home/Lock Screen (SpringBoard); stay unverified if shell absent, any handle failed,
+    // or an app that is tagged hidden, such as Setup, is focal.
+    if (shellRunning && !why[@"handle_error"] && !why[@"hidden_focal"] && [why[@"reason"] isEqualToString:@"no_focal_app"])
         return frontJSON(kShell, YES, @"runningboard", nil);
 #else
     (void)shellRunning;
