@@ -894,7 +894,8 @@ def launchd_services(d):
         loaded = chk(svcs('bootstrap', plist), verified=True)
         assert loaded['services'][0]['label'] == label and ('patched' in loaded) == (d.layout == 'roothide'), loaded
         time.sleep(1); st = chk(svc('status', label), loaded=True, running=True, program=d.jb('/usr/bin/sleep'))
-        assert st['pid'] > 0 and st['pid'] in d.pids('sleep'), 'launchd pid is not a live process'
+        # launchd names the pid before the program has replaced its own helper in it.
+        assert st['pid'] > 0; poll(lambda: d.pids('sleep'), 15, 0.5, pred=lambda pids: st['pid'] in pids, msg=lambda pids: f"launchd pid {st['pid']} is not a live process: {pids}")
         assert svc('list', label)['pid'] == st['pid'] and any(r['label'] == label for r in svc('list')['services'])
         assert label in chk(svc('print', label), label=label)['description'] and isinstance(svc('print-disabled')['disabled'], dict)
         svcs('kill', 'TERM', label)
