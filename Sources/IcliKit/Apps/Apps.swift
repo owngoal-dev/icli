@@ -26,6 +26,14 @@ public func runningApps() throws -> [String: Any] {
     return ["apps": running, "count": running.count, "source": "processes"]
 }
 
+/// The rows `runningApps` starts from, `{bundle_id, pid, executable}`, without
+/// asking LaunchServices about every installed app: for a caller that only
+/// wants to know which process belongs to which app.
+public func runningAppProcesses() throws -> [String: Any] {
+    guard let rows = runningBoardApps() else { throw IcliError.unavailable("RunningBoard does not name the running apps on this system.") }
+    return ["apps": rows, "count": rows.count, "source": "runningboard"]
+}
+
 private func runningBoardApps() -> [[String: Any]]? {
     (try? bridgeJSON(icli_runningboard_apps_json(), "RunningBoard applications"))?["apps"] as? [[String: Any]]
 }
