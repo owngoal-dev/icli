@@ -587,6 +587,15 @@ def accessibility_settings(d):
     assert set(features) | set(orig['unavailable']) == {'voiceover', 'assistive_touch', 'switch_control', 'reduce_motion', 'full_keyboard_access', 'text_size'}, orig
     if orig['unavailable']: d.observations.append(f'This system does not have {", ".join(orig["unavailable"])}.')
     d.defer(lambda: chk(ax('get')['features'], **features))
+    asked = lambda: [e for e in d.cli('ui', 'tree', expected=None).get('elements', []) if e.get('system')]
+    def answer():
+        """VoiceOver asks once whether it may send notifications. Left there, the question takes the touches of the next cases."""
+        buttons = sorted((e for e in asked() if e['role'] == 'button'), key=lambda e: (e['y'], e['x']))
+        if len(buttons) != 2: return
+        d.cli('ui', 'tap', buttons[0]['label'], '--match', 'exact')
+        poll(asked, 5, 0.5, pred=lambda shown: not shown, msg=lambda shown: f'the question stays: {shown}')
+        d.observations.append(f'VoiceOver asked whether it may send notifications; the case answered {buttons[0]["label"]}.')
+    if not asked(): d.defer(answer)
     # The first use is confirmed on the user's behalf, so take that back too.
     for key in (('com.apple.AssistiveTouch', 'AXSAssistiveTouchSwitchUsageConfirmedPreference'), ('com.apple.Accessibility', 'VoiceOverTouchUsageConfirmed')):
         if not prefs('read', *key)['exists']: d.defer(prefs, 'delete', *key, expected=None)
