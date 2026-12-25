@@ -980,7 +980,8 @@ def service_exit_time(d):
     svcs, label = d.sub('svc', sudo=True), 'dev.owngoal.icli.slowdaemon'
     plist, mark, sleep = d.jb(f'/Library/LaunchDaemons/{label}.plist'), tmp('ended'), d.sh(d.jb('/usr/bin/sleep'))
     def load(on_term, limit):
-        job = {'Label': label, 'RunAtLoad': True, 'ExitTimeOut': limit,
+        # A job that supports transactions, the default for a daemon on iOS 27, starts with SIGTERM ignored and gets SIGKILL at once when idle.
+        job = {'Label': label, 'RunAtLoad': True, 'ExitTimeOut': limit, 'EnableTransactions': False, 'EnablePressuredExit': False,
                'ProgramArguments': [d.jb('/bin/sh'), '-c', f"trap '{on_term}' TERM; while :; do {sleep} 0.2; done"]}
         d.cli('fs', 'write', '/tmp/icli-slow.plist', plistlib.dumps(job).decode())
         d.ok(['sh', '-c', f"cp {d.sh('/tmp/icli-slow.plist')} {d.sh(plist)} && chown root:wheel {d.sh(plist)} && chmod 644 {d.sh(plist)}"], sudo=True)

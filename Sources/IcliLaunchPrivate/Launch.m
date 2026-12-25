@@ -166,7 +166,8 @@ static NSString *runningBoardFocal(NSMutableDictionary *why, bool *shellRunning)
     long candidates = 0, handles = 0, states = 0, pathlessCount = 0;
     NSString *handleErr = nil;
     NSMutableSet *focalIDs = [NSMutableSet set], *fgFocalIDs = [NSMutableSet set],
-                 *hiddenFocal = [NSMutableSet set], *focalRole = [NSMutableSet set];
+                 *hiddenFocal = [NSMutableSet set], *hostedFocal = [NSMutableSet set], *focalRole = [NSMutableSet set];
+    bool tellsHosted = false;
     for (size_t i = 0; i < len / sizeof(*procs); i++) {
         pid_t pid = procs[i].kp_proc.p_pid;
         if (pid <= 0) continue;
@@ -193,7 +194,7 @@ static NSString *runningBoardFocal(NSMutableDictionary *why, bool *shellRunning)
             if (pRBSRoleName && [state respondsToSelector:roleSel] &&
                 [pRBSRoleName(MSG(uint8_t, id, SEL)(state, roleSel)) isEqualToString:@"UserInteractiveFocal"])
                 [focalRole addObject:bid];
-            BOOL focal = NO, fgFocal = NO;
+            BOOL focal = NO, fgFocal = NO, hosted = NO;
             for (id a in [state valueForKey:@"assertions"]) {
                 NSString *dom = [a valueForKey:@"domain"];
                 if ([dom isKindOfClass:NSString.class] &&
@@ -201,25 +202,36 @@ static NSString *runningBoardFocal(NSMutableDictionary *why, bool *shellRunning)
                     focal = YES;
                     fgFocal = fgFocal || [dom containsString:@"JetsamPriority-ForegroundFocal"];
                 }
+                hosted = hosted || ([dom isKindOfClass:NSString.class] && [dom containsString:@"AfterLife-Subordinate"]);
             }
-            if (focal && !pathless && hiddenApp(path)) [hiddenFocal addObject:bid];
+            tellsHosted = tellsHosted || hosted;
+            if (focal && !pathless && hiddenApp(path)) [hosted ? hostedFocal : hiddenFocal addObject:bid];
             else if (focal) { [focalIDs addObject:bid]; if (fgFocal) [fgFocalIDs addObject:bid]; }
         } @catch (NSException *) {} }
     }
     free(procs);
+    NSUInteger hiddenInFront = 0;
 #if TARGET_OS_TV
+    [hiddenFocal unionSet:hostedFocal];
     if ([hiddenFocal containsObject:@"com.apple.IdleScreen"]) return @"com.apple.IdleScreen";
 #endif
     if (focalIDs.count == 1) return focalIDs.anyObject;
     if (focalIDs.count > 1 && fgFocalIDs.count == 1) return fgFocalIDs.anyObject;
 #if TARGET_OS_TV
     if (!focalIDs.count && hiddenFocal.count == 1) return hiddenFocal.anyObject; // HeadBoard/Setup/IdleScreen are tagged hidden.
+#else
+    // Tagged hidden are apps such as Setup and Diagnostics, and the view services that SpringBoard hosts, which hold the same assertion
+    // on the Home Screen (the Dock's folder stack on iPad). FrontBoard marks the hosted ones as subordinate; where it marks no process, nothing tells them apart.
+    if (tellsHosted) hiddenInFront = hiddenFocal.count;
+    if (!focalIDs.count && hiddenInFront == 1) return hiddenFocal.anyObject;
+    [hiddenFocal unionSet:hostedFocal];
 #endif
     [focalRole minusSet:hiddenFocal];
     if (!focalIDs.count && focalRole.count == 1) return focalRole.anyObject;
     [why addEntriesFromDictionary:@{
         @"reason": focalIDs.count ? @"several_focal_apps" : focalRole.count ? @"several_focal_roles"
-                 : !handles ? @"no_process_handles" : !states ? @"no_process_states" : @"no_focal_app",
+                 : !handles ? @"no_process_handles" : !states ? @"no_process_states"
+                 : hiddenInFront ? @"several_hidden_apps" : @"no_focal_app",
         @"app_processes": @(candidates), @"pathless_processes": @(pathlessCount), @"handles": @(handles), @"states": @(states),
     }];
     if (handleErr) why[@"handle_error"] = handleErr;
@@ -236,9 +248,8 @@ char *icli_frontmost_app_json(void) {
     NSString *bid = runningBoardFocal(why, &shellRunning);
     if (bid.length) return frontJSON(bid, YES, @"runningboard", nil);
 #if !TARGET_OS_TV
-    // All candidate handles readable and none focal => Home/Lock Screen (SpringBoard); stay unverified if shell absent, any handle failed,
-    // or an app that is tagged hidden, such as Setup, is focal.
-    if (shellRunning && !why[@"handle_error"] && !why[@"hidden_focal"] && [why[@"reason"] isEqualToString:@"no_focal_app"])
+    // All candidate handles readable and none focal => Home/Lock Screen (SpringBoard); stay unverified if shell absent or any handle failed.
+    if (shellRunning && !why[@"handle_error"] && [why[@"reason"] isEqualToString:@"no_focal_app"])
         return frontJSON(kShell, YES, @"runningboard", nil);
 #else
     (void)shellRunning;
