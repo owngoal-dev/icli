@@ -67,6 +67,7 @@ Synced with [Resources/icli.entitlements](../Resources/icli.entitlements) by `sc
 | `com.apple.frontboardservices.display-layout-monitor` | `true` |
 | `com.apple.backboard.displaybrightness` | `true` |
 | `com.apple.CommCenter.fine-grained` | `spi`, `data-allowed-write` |
+| `com.apple.private.xpc.launchd.system-job-bootstrap` | `true` |
 | `com.apple.private.xpc.launchd.userspace-reboot` | `true` |
 | `com.apple.powerd.lowpowermode.allow` | `true` |
 | `com.apple.timed` | `true` |

@@ -54,15 +54,16 @@ private func appPIDs(_ app: [String: Any], in processes: [[String: Any]]) -> [In
     return pids
 }
 
-func frontmostPID() throws -> Int32 {
+/// The app in front, and the system's shell, which draws alerts over it (0 where none runs).
+func frontmostPIDs() throws -> (app: Int32, shell: Int32) {
     let frontmost = frontmostApp()
     guard frontmost["verified"] as? Bool == true, let bundleID = frontmost["bundle_id"] as? String
     else { throw IcliError.failed("frontmost application could not be verified") }
     let processes = try processDicts()
-    if bundleID == SystemShell.bundleID,
-       let pid = processes.first(where: { $0["name"] as? String == SystemShell.processName })?["pid"] as? Int { return Int32(pid) }
+    let shell = Int32(processes.first { $0["name"] as? String == SystemShell.processName }?["pid"] as? Int ?? 0)
+    if bundleID == SystemShell.bundleID, shell > 0 { return (shell, shell) }
     guard let pid = try appPIDs(appInfo(bundleID), in: processes).first else { throw IcliError.failed("frontmost app process not found: \(bundleID)") }
-    return Int32(pid)
+    return (Int32(pid), shell)
 }
 
 public func appInfo(_ bundleID: String) throws -> [String: Any] {

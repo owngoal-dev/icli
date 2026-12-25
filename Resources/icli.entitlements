@@ -141,6 +141,8 @@
 		<string>spi</string>
 		<string>data-allowed-write</string>
 	</array>
+	<key>com.apple.private.xpc.launchd.system-job-bootstrap</key>
+	<true/>
 	<key>com.apple.private.xpc.launchd.userspace-reboot</key>
 	<true/>
 	<key>com.apple.powerd.lowpowermode.allow</key>

@@ -148,10 +148,16 @@ class Device:
         self.cli(*args, **kw); return poll(self.state, 5, 0.25, pred=lambda s: s['text'] == text)
     def paste(self, text):
         """cmd+V. From iOS 16 on the system asks before an app may read what another one copied."""
-        self.cli('input', 'key', 'cmd+v'); time.sleep(0.3)
-        if self.state()['text'] != text and self.cli('ui', 'tap', 'Allow Paste', expected=None).get('error') is None:
-            self.observations.append('The system asked whether TestHost may paste, and the case allowed it.')
-        return poll(self.state, 5, 0.25, pred=lambda s: s['text'] == text)
+        self.cli('input', 'key', 'cmd+v')
+        def done():
+            if self.state()['text'] == text: return True
+            question = [e for e in self.cli('ui', 'tree', expected=None).get('elements', []) if e.get('system') and e['label'] == 'Allow Paste']
+            if question:
+                chk(self.cli('ui', 'at', str(question[0]['x']), str(question[0]['y']))['element'], label='Allow Paste', system=True)
+                self.cli('ui', 'tap', 'Allow Paste', '--match', 'exact')
+                self.observations.append('The system asked whether TestHost may paste; icli saw the question over the app and tapped Allow Paste.')
+            return False
+        poll(done, 10, 0.5); return self.state()
     def frontmost(self): return self.cli('app', 'frontmost')
     def running(self): return self.cli('app', 'running')['apps']
     def pids(self, name, **kw): return [p['pid'] for p in self.cli('proc', 'list', '--filter', name, **kw).get('processes', []) if p['name'] == name]
@@ -797,10 +803,14 @@ def location_simulation(d):
     try: before, off_exit = loc('get', '--timeout', '5', expected=None), d.trace[-1]['exit']
     finally: redact(d.trace[priv:])
     if before.get('message') == 'Location Services are turned off':
-        d.observations.append('Location Services are turned off on this device, so only the refusal was tested; turn them on in Settings > Privacy for the full round trip.')
         t0 = time.monotonic()
         assert loc('set', '-33.861234', '151.209876', expected=off_exit) == {'error': before['error'], 'message': before['message']}
-        assert time.monotonic() - t0 < 5, 'location set did not fail fast with Location Services off'; return
+        assert time.monotonic() - t0 < 5, 'location set did not fail fast with Location Services off'
+        loc('services', 'set', 'on'); d.defer(loc, 'services', 'set', 'off', expected=None)
+        d.observations.append('Location Services were turned off on this device; the case turned them on for the round trip and off again.')
+        priv = len(d.trace)
+        try: before = loc('get', '--timeout', '5', expected=None)
+        finally: redact(d.trace[priv:])
     real = None if before.get('error') or before['simulated'] else (before['latitude'], before['longitude'])
     try:
         first, second = (-33.861234, 151.209876), (48.851234, 2.351234)
@@ -1052,6 +1062,21 @@ def preferences_roundtrip(d):
     disk = d.cli('fs', 'plist', SB_PLIST, sudo=True)['plist']
     assert len(set(disk) & set(sb['values'])) >= len(disk) // 2, 'com.apple.springboard does not match its plist'
 
+@case('passcode_commands', 'system', ['device passcode status', 'device passcode unlock', 'device passcode forget'])
+def passcode_commands(d):
+    pc = d.sub('device', 'passcode')
+    before = pc('status'); assert before['ledger_path'].startswith('/') and before['attempts_remaining'] >= 0, before
+    assert d.run([d.binary, 'device', 'passcode', 'unlock', '--passcode-stdin', '--passcode-file', '/dev/null']).returncode != 0
+    pc('unlock', expected=1); pc('unlock', '--passcode-file', '/tmp/icli-no-such-passcode', expected=1)
+    pc('unlock', '--passcode-stdin', input='\n', expected=1); pc('unlock', '--passcode-stdin', '--max-failures', '0', input='0\n', expected=1)
+    # The keybag is unlocked while the screen is, so no attempt is ever made and no failure counted.
+    assert awake(d.cli('screen', 'info')), 'the device is locked; this case never tries a passcode'
+    r = chk(pc('unlock', '--passcode-stdin', '--check', input='icli-acceptance\n'), attempted=False, already_unlocked=True, result='unlocked', status=0)
+    assert 'icli-acceptance' not in json.dumps(r)
+    chk(pc('forget', expected=1), error='force_required')
+    if before['ledger_failures']: return d.observations.append('The ledger holds rejected passcodes of this device, so `device passcode forget` was refused without --force and not run.')
+    chk(pc('forget', '--force'), cleared=0); chk(pc('status'), ledger_failures=0)
+
 @case('account_password', 'system', ['account set-password'])
 def account_password(d):
     pw = d.password if d.user == 'mobile' else d.env.get('ICLI_MOBILE_PASSWORD', '')
@@ -1061,6 +1086,8 @@ def account_password(d):
     login = lambda secret, cmd='id -u', inp=None: d.ssh(cmd, user='mobile', prefix=['sshpass', '-e'], extra=('-o', 'NumberOfPasswordPrompts=1', '-o', 'PubkeyAuthentication=no'), env=dict(d.env, SSHPASS=secret), input=inp or '', capture_output=True, text=True, timeout=60)
     first = login(pw); assert first.returncode == 0 and first.stdout.strip() == '501', 'mobile does not log in with the password the case would restore: ' + first.stderr
     snap = d.run(['sh', '-c', grep_pw], sudo=True); before = snap.stdout.strip(); snap.icli_trace['stdout'] = '<redacted account hash>'
+    setuid = 'nosuid' not in login(pw, 'sudo -n true').stderr
+    if not setuid: d.observations.append('The bootstrap is on a volume that ignores setuid, so sudo works for nobody here; the new password was checked by sshd alone.')
     des = re.fullmatch(r'[./0-9A-Za-z]{13}', before) is not None  # Stock iOS uses 13-char DES; Procursus uses sha512-crypt.
     assert before.startswith('$6$') or des, 'expected a sha512-crypt or DES hash for mobile'
     refused_unprivileged(d, 'account', 'set-password', 'mobile', input=pw + '\n')
@@ -1074,9 +1101,13 @@ def account_password(d):
     restored = None
     try:
         changed = chk(change(pw, temporary), user='mobile', spwd_db_records=3, scheme='sha512crypt')
-        check = login(temporary, f'sudo -S -p "" sh -c "id -u; {grep_pw}"', temporary + '\n')
-        assert check.returncode == 0 and check.stdout.splitlines()[0] == '0', 'new password rejected by sshd or sudo: ' + check.stderr
-        stored = check.stdout.splitlines()[1]
+        if setuid:
+            check = login(temporary, f'sudo -S -p "" sh -c "id -u; {grep_pw}"', temporary + '\n')
+            assert check.returncode == 0 and check.stdout.splitlines()[0] == '0', 'new password rejected by sshd or sudo: ' + check.stderr
+            stored = check.stdout.splitlines()[1]
+        else:
+            check = login(temporary); assert check.returncode == 0 and check.stdout.strip() == '501', 'new password rejected by sshd: ' + check.stderr
+            read = d.run(['sh', '-c', grep_pw], sudo=True); stored = read.stdout.strip(); read.icli_trace['stdout'] = '<redacted account hash>'
         assert stored != before and re.fullmatch(r'\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}', stored) and stored.split('$')[2] == changed['salt'], 'stored hash is not the sha512-crypt set-password reported'
         assert temporary not in json.dumps(d.trace), 'password leaked into the trace'
     finally:

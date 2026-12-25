@@ -178,6 +178,11 @@ char *icli_display_modes_json(void) {
     row[@"bounds"] = jsonValue(layout, @"bounds", missing);
     row[@"reference_bounds"] = jsonValue(layout, @"referenceBounds", missing);
     row[@"interface_orientation"] = jsonValue(layout, @"interfaceOrientation", missing);
+    if ([row[@"interface_orientation"] isKindOfClass:NSNumber.class] && [row[@"interface_orientation"] longValue] == 0) {
+        // iOS 27 leaves it unknown here, but still turns the display.
+        int degrees = icli_screen_metrics().orientation;
+        row[@"interface_orientation"] = @(degrees == 90 ? 4 : degrees == 180 ? 2 : degrees == 270 ? 3 : 1);
+    }
     row[@"display_type"] = jsonValue(layout, @"displayType", missing);
     row[@"display_name"] = jsonValue(configuration, @"name", missing);
     row[@"device_name"] = jsonValue(configuration, @"deviceName", missing);

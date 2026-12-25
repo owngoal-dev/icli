@@ -142,7 +142,8 @@ private func recognizeImage(path: String, languages: [String], minConfidence: Fl
 public func uiElements(
     maxElements: Int = 250, visibleOnly: Bool = true, clickableOnly: Bool = false, limit: Int? = nil) throws -> [String: Any] {
     try ensure((1 ... 2000).contains(maxElements) && (limit.map { (1 ... 2000).contains($0) } ?? true), "element limits must be between 1 and 2000")
-    var result = try bridgeJSON(icli_ax_elements_json(frontmostPID(), Int32(maxElements)), "AX response")
+    let shown = try frontmostPIDs()
+    var result = try bridgeJSON(icli_ax_elements_json(shown.app, shown.shell, Int32(maxElements)), "AX response")
     var elements = appDicts(result, "elements")
     if visibleOnly { elements = elements.filter { $0["visible"] as? Bool == true } }
     if clickableOnly { elements = elements.filter { $0["clickable"] as? Bool == true } }
@@ -172,7 +173,8 @@ public func describeScreen() throws -> [String: Any] {
 }
 
 public func elementAt(x: Double, y: Double) throws -> [String: Any] {
-    try validatePoint(x, y); return try bridgeJSON(icli_ax_element_at_json(frontmostPID(), x, y), "AX response")
+    try validatePoint(x, y); let shown = try frontmostPIDs()
+    return try bridgeJSON(icli_ax_element_at_json(shown.app, shown.shell, x, y), "AX response")
 }
 public func restoreAccessibilitySwitches() { icli_ax_restore_switches() }
 
