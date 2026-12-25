@@ -53,6 +53,29 @@ let deviceFeatureAPIs: [Any] = [
     uninstallApp as (String, Bool) throws -> [String: Any],
 ]
 precondition(deviceFeatureAPIs.count == 24)
+/// What a guest daemon needs to look after a device that nobody holds.
+let deviceControlAPIs: [Any] = [
+    unlockScreen as (Double) throws -> [String: Any],
+    autoLock as () throws -> [String: Any],
+    setAutoLock as (Int) throws -> [String: Any],
+    matchLockScreenToAutoLock as () throws -> [String: Any],
+    twoFingerTouch as (TouchPhase, (x: Double, y: Double), (x: Double, y: Double), Bool) throws -> [String: Any],
+    displayModes as () throws -> [String: Any],
+    displayLayout as () throws -> [String: Any],
+    displayMetrics as () throws -> [String: Any],
+    captureDisplay as (String?, Bool) throws -> [String: Any],
+    displayHardware as () throws -> [String: Any],
+    inputDevices as () throws -> [String: Any],
+    accessibilitySettings as () throws -> [String: Any],
+    setAccessibility as (AccessibilityFeature, Bool) throws -> [String: Any],
+    setTextSize as (TextSize) throws -> [String: Any],
+    locationServices as () -> [String: Any],
+    setLocationServices as (Bool) throws -> [String: Any],
+    requestShutdown as (Bool) throws -> [String: Any],
+    filesAppStorage as () throws -> String,
+    saveToFilesApp as (String, String?, String?) throws -> [String: Any],
+]
+precondition(deviceControlAPIs.count == 19)
 let keychainMetadataAPI: (String?) throws -> [String: Any] = listKeychainDatabaseMetadata
 _ = keychainMetadataAPI
 // A host builds these values from its own protocol, not from command-line text.
@@ -97,6 +120,7 @@ let report: [String: Any] = [
     "layout": environment["layout"] ?? "",
     "launchd_api_count": launchdAPIs.count,
     "device_feature_api_count": deviceFeatureAPIs.count,
+    "device_control_api_count": deviceControlAPIs.count,
     "developer_mode": developerMode,
     "low_power_mode": lowPower,
     "time_zone": zone,
