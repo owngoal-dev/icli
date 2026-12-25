@@ -895,11 +895,13 @@ def launchd_services(d):
     plist, folder = d.jb(f'/Library/LaunchDaemons/{label}.plist'), tmp('daemons')
     chk(svc('status', label), enabled=True, loaded=False, running=False)
     svc('status', 'bad label!', expected=1); svcs('load', '/tmp/icli-no-such-daemon.plist', expected=1)
-    d.cli('fs', 'write', '/tmp/icli-daemon.plist', plistlib.dumps({'Label': label, 'ProgramArguments': [d.jb('/usr/bin/sleep'), '3600'], 'KeepAlive': True, 'RunAtLoad': True}).decode())
+    job = {'Label': label, 'ProgramArguments': [d.jb('/usr/bin/sleep'), '3600'], 'KeepAlive': True, 'RunAtLoad': True}
+    d.cli('fs', 'write', '/tmp/icli-daemon.plist', plistlib.dumps(job).decode())
     staged, target, copies = d.sh('/tmp/icli-daemon.plist'), d.sh(plist), d.sh(folder)
     d.ok(['sh', '-c', f'cp {staged} {target} && chown root:wheel {target} && chmod 644 {target} && mkdir -p {copies} && cp {target} {copies}/'], sudo=True)
     try:
         chk(svc('paths', plist)['plists'][0]['paths'][0], launchd=d.jb('/usr/bin/sleep'), exists=True)
+        chk(svcs('bootout', plist), verified=True, unchanged=True)  # The first install does this before anything is loaded.
         loaded = chk(svcs('bootstrap', plist), verified=True)
         assert loaded['services'][0]['label'] == label and ('patched' in loaded) == (d.layout == 'roothide'), loaded
         time.sleep(1); st = chk(svc('status', label), loaded=True, running=True, program=d.jb('/usr/bin/sleep'))
@@ -940,6 +942,12 @@ def launchd_services(d):
         for name in (plist, f'./{label}.plist', f'{label}.plist'):  # The first is another file with the same label.
             r = inside('bootout', name); assert (r.returncode == 0) == (svc('status', label)['loaded'] is False), (name, r.stdout + r.stderr)
         assert r.returncode == 0 and inside('bootout', 'no-such.plist').returncode != 0, r.stdout + r.stderr
+        # A job in the system's domain alone. With a user in front, a shell is in the user's domain and launchd does not find the job from there.
+        d.cli('fs', 'write', '/tmp/icli-daemon.plist', plistlib.dumps({**job, 'LimitLoadToSessionType': 'System'}).decode())
+        d.ok(['sh', '-c', f'cat {staged} > {target}'], sudo=True)
+        for a in (('remove', label), ('bootout', plist), ('unload', plist)):
+            d.ok(['launchctl', 'bootstrap', 'system', plist], sudo=True); chk(svc('status', label), loaded=True, domains=['system'])
+            svcs(*a); assert poll(lambda: svc('status', label), 5, 0.5, pred=lambda s: not s['loaded'])['loaded'] is False, a
     finally: svcs('enable', label, expected=None); svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
     assert svc('status', label)['loaded'] is False
 
