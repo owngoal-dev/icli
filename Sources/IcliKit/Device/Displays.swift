@@ -16,7 +16,7 @@ public func displayModes() throws -> [String: Any] { try displayReport(icli_disp
 /// FrontBoard's main display (`monitors`) beside CoreAnimation's inventory
 /// (`cadisplays`). `missing_methods` names the private getters this system lacks.
 /// The process has to run its main run loop, unless this is called on the main
-/// thread, which then runs it here for up to 1.5 seconds.
+/// thread, which then runs it here for up to 6 seconds.
 public func displayLayout() throws -> [String: Any] { try displayReport(icli_display_layout_json(), "display layout") }
 
 /// Size and scale of the main display as FrontBoard configures it, in points.
