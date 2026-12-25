@@ -789,6 +789,7 @@ def check_destructive_and_lock_guards(root: Path, fail) -> None:
         ("Sources/IcliKit/Apps/Apps.swift", "unregisterAppsInDirectory"),
         ("Sources/IcliKit/Filesystem.swift", "removePath"),
         ("Sources/IcliKit/Device/SystemControl.swift", "requestReboot"),
+        ("Sources/IcliKit/Device/SystemControl.swift", "requestShutdown"),
     ):
         loaded = load_swift(rel)
         if not loaded:
@@ -822,6 +823,7 @@ def check_destructive_and_lock_guards(root: Path, fail) -> None:
 
     for rel, fn in (
         ("Sources/IcliKit/Device/SystemControl.swift", "requestReboot"),
+        ("Sources/IcliKit/Device/SystemControl.swift", "requestShutdown"),
         ("Sources/IcliKit/Device/SystemControl.swift", "setAccountPassword"),
         ("Sources/IcliKit/Services.swift", "kickstartService"),
         ("Sources/IcliKit/Apps/Installation.swift", "installIPA"),

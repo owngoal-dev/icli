@@ -83,6 +83,12 @@ extension Device {
             }
         }
     }
+    struct Shutdown: ParsableCommand {
+        static let configuration = cfg("Shut the device down (root); it stays off until someone turns it on")
+        @OptionGroup var output: OutputOptions
+        @Flag(help: "Confirm the shutdown; required to run this command.") var force = false
+        func run() { emitLocked(output) { try requestShutdown(force: force) } }
+    }
 }
 
 extension Screen {

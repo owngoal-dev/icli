@@ -868,6 +868,13 @@ def launchd_services(d):
     finally: svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
     assert svc('status', label)['loaded'] is False
 
+@case('shutdown_refusals', 'system', ['device shutdown'])
+def shutdown_refusals(d):
+    boot = d.cli('device', 'info')['boot_session_uuid']
+    assert d.cli('device', 'shutdown', sudo=True, expected=1)['error'] == 'force_required'; refused_unprivileged(d, 'device', 'shutdown', '--force')
+    time.sleep(3); assert d.cli('device', 'info')['boot_session_uuid'] == boot
+    d.observations.append('device shutdown was only refused: a device that is shut down does not come back by itself.')
+
 @case('launchd_kickstart_upgrade', 'system', ['svc kickstart'])
 def launchd_kickstart_upgrade(d):
     svc, svcs, label = d.sub('svc'), d.sub('svc', sudo=True), 'dev.owngoal.icli.kickstarttest'

@@ -55,6 +55,9 @@ bool icli_location_services_enabled(void);
 /// caller, so read the state back.
 bool icli_location_services_set(bool enabled);
 
+/// Halts the device through launchd; 0, or an errno.
+int icli_shutdown(void);
+
 #ifdef __cplusplus
 }
 #endif
