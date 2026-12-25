@@ -303,8 +303,7 @@ def ax_waits(d):
     # The switches icli turns on to read the elements go back also when a signal ends it.
     switches = lambda: [d.cli('prefs', 'read', 'com.apple.Accessibility', key).get('value') or 0 for key in ('ApplicationAccessibilityEnabled', 'AutomationEnabled')]
     if switches() != [0, 0]: return d.observations.append('Accessibility was on before the case, so it does not show whether icli turns it off after a signal.')
-    binary = d.sh(d.binary)
-    ended = d.run(f"{binary} ui wait 'Never appears' --timeout 20 >/dev/null 2>&1 & p=$!; sleep 2; {binary} prefs read com.apple.Accessibility AutomationEnabled; kill -TERM $p; wait $p; echo status $?").stdout
+    ended = d.run(f"{d.binary} ui wait 'Never appears' --timeout 20 >/dev/null 2>&1 & p=$!; sleep 2; {d.binary} prefs read com.apple.Accessibility AutomationEnabled; kill -TERM $p; wait $p; echo status $?").stdout
     assert '"value" : 1' in ended and 'status 143' in ended, ended
     assert switches() == [0, 0], 'icli left the accessibility switches on after SIGTERM'
 @case('touch_tap', 'gestures', ['screen tap'], fixture=True)
