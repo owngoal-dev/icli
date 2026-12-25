@@ -948,7 +948,7 @@ def launchd_services(d):
         d.cli('fs', 'write', '/tmp/icli-daemon.plist', plistlib.dumps({**job, 'LimitLoadToSessionType': 'System'}).decode())
         d.ok(['sh', '-c', f'cat {staged} > {target}'], sudo=True)
         for a in (('remove', label), ('bootout', plist), ('unload', plist)):
-            d.ok(['launchctl', 'bootstrap', 'system', plist], sudo=True); chk(svc('status', label), loaded=True, domains=['system'])
+            chk(svcs('bootstrap', plist), verified=True); chk(svc('status', label), loaded=True, domains=['system']); assert svcs('load', plist)['unchanged'] is True
             svcs(*a); assert poll(lambda: svc('status', label), 5, 0.5, pred=lambda s: not s['loaded'])['loaded'] is False, a
     finally: svcs('enable', label, expected=None); svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
     assert svc('status', label)['loaded'] is False

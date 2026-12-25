@@ -12,7 +12,7 @@ __attribute__((used, section("__TEXT,__launchctl"))) static const uint8_t launch
 enum {
     RKickstart = 702, RPrintService = 708, RLoad = 800, RUnload = 801, REnable = 808, RDisable = 809,
     RKill = 812, RStart = 813, RStop = 814, RList = 815, RRemove = 816, RSetEnv = 819, RGetEnv = 820, RPrint = 828,
-    DomainSystem = 1, DomainUser = 2, DomainCaller = 7, LaunchdNoSuchService = 113,
+    DomainSystem = 1, DomainUser = 2, DomainCaller = 7, LaunchdNoSuchService = 113, LaunchdWrongSession = 134,
 };
 static const vm_size_t kShmemSize = 0x100000;
 
@@ -161,13 +161,13 @@ static NSMutableDictionary *loadCall(Domain domain, const char **paths, int coun
 char *icli_launchd_load_json(const char **paths, int count, bool load, bool override) {
     return icli_system_json(loadCall((Domain){DomainCaller, 0, nil}, paths, count, load, override));
 }
-char *icli_launchd_unload_elsewhere_json(const char *path, bool override) {
+char *icli_launchd_load_elsewhere_json(const char *path, bool load, bool override) {
     Domain d[2];
     NSMutableDictionary *res = nil;
     for (int i = 0, n = serviceDomains(d, true); i < n; i++) {
-        res = loadCall(d[i], &path, 1, false, override);
+        res = loadCall(d[i], &path, 1, load, override);
         NSDictionary *error = [res[@"errors"] allValues].firstObject;
-        if ([error[@"code"] intValue] != LaunchdNoSuchService) break;
+        if ([error[@"code"] intValue] != (load ? LaunchdWrongSession : LaunchdNoSuchService)) break;
     }
     return icli_system_json(res);
 }

@@ -35,17 +35,17 @@ public func loadServices(_ paths: [String], load: Bool, override: Bool) throws -
         return (plist, label)
     }
     func resolved(_ path: String) -> String { (path as NSString).resolvingSymlinksInPath }
-    func isMissing(_ code: Any?) -> Bool { (code as? [String: Any])?["code"] as? Int == 113 }
+    func code(_ error: Any?) -> Int? { (error as? [String: Any])?["code"] as? Int }
     var unknown: Set<String> = []
-    if !load {
-        // launchd looks only in the domain icli was started from; a shell and an app are in the user's, not the system's.
-        for (key, error) in errors where isMissing(error) {
-            guard let target = targets.first(where: { resolved($0.path) == resolved(key) }),
-                  try serviceStatus(target.label)["loaded"] as? Bool == true else { continue }
-            let answer = try decode(icli_launchd_unload_elsewhere_json(target.path, override), action: "unload", benign: [Int(EINPROGRESS)])
-            errors[key] = (answer["errors"] as? [String: Any])?.values.first
-            if isMissing(errors[key]) { unknown.insert(target.path) }
-        }
+    // launchd looks only in the domain icli was started from; a shell and an app are in the user's, not the system's.
+    // It does not have a service loaded elsewhere (113), nor take one whose LimitLoadToSessionType is another's (134).
+    for (key, error) in errors where code(error) == (load ? 134 : 113) {
+        guard let target = targets.first(where: { resolved($0.path) == resolved(key) }),
+              try load || serviceStatus(target.label)["loaded"] as? Bool == true else { continue }
+        let answer = try decode(
+            icli_launchd_load_elsewhere_json(target.path, load, override), action: load ? "load" : "unload", benign: load ? [] : [Int(EINPROGRESS)])
+        errors[key] = (answer["errors"] as? [String: Any])?.values.first
+        if !load, code(errors[key]) == 113 { unknown.insert(target.path) }
     }
     var unchanged = false
     if !errors.isEmpty {
