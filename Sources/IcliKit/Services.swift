@@ -30,6 +30,23 @@ public func loadServices(_ paths: [String], load: Bool, override: Bool) throws -
     defer { cStrings.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
     let raw = cStrings.withUnsafeMutableBufferPointer { icli_launchd_load_json($0.baseAddress, Int32($0.count), load, override) }
     var errors = try decode(raw, action: load ? "load" : "unload", benign: load ? [] : [Int(EINPROGRESS)])["errors"] as? [String: Any] ?? [:]
+    let targets: [(path: String, label: String)] = absolute.flatMap(launchdPlists(at:)).compactMap { plist in
+        guard let label = NSDictionary(contentsOfFile: plist)?["Label"] as? String else { return nil }
+        return (plist, label)
+    }
+    func resolved(_ path: String) -> String { (path as NSString).resolvingSymlinksInPath }
+    func isMissing(_ code: Any?) -> Bool { (code as? [String: Any])?["code"] as? Int == 113 }
+    var unknown: Set<String> = []
+    if !load {
+        // launchd looks only in the domain icli was started from; a shell and an app are in the user's, not the system's.
+        for (key, error) in errors where isMissing(error) {
+            guard let target = targets.first(where: { resolved($0.path) == resolved(key) }),
+                  try serviceStatus(target.label)["loaded"] as? Bool == true else { continue }
+            let answer = try decode(icli_launchd_unload_elsewhere_json(target.path, override), action: "unload", benign: [Int(EINPROGRESS)])
+            errors[key] = (answer["errors"] as? [String: Any])?.values.first
+            if isMissing(errors[key]) { unknown.insert(target.path) }
+        }
+    }
     var unchanged = false
     if !errors.isEmpty {
         // launchd returns EEXIST/EALREADY (load), 113 ENOSERVICE (unload), or EINPROGRESS (async unload teardown).
@@ -42,11 +59,7 @@ public func loadServices(_ paths: [String], load: Bool, override: Bool) throws -
         // Every successful unload of a running job reports EINPROGRESS. waitForUnload settles it below, so it is not an error to the caller.
         if !load { errors = errors.filter { ($0.value as? [String: Any])?["code"] as? Int != Int(EINPROGRESS) } }
     }
-    let targets: [(path: String, label: String)] = absolute.flatMap(launchdPlists(at:)).compactMap { plist in
-        guard let label = NSDictionary(contentsOfFile: plist)?["Label"] as? String else { return nil }
-        return (plist, label)
-    }
-    let services = load ? try readServiceRows(targets) : try waitForUnload(targets)
+    let services = load ? try readServiceRows(targets) : try waitForUnload(targets, unknown: unknown)
     var payload: [String: Any] = ["paths": absolute, "loaded": load, "services": services, "errors": errors, "verified": true]
     if rootHide { payload["patched"] = patched }
     if unchanged { payload["unchanged"] = true }
@@ -63,7 +76,8 @@ private func readServiceRows(_ targets: [(path: String, label: String)]) throws 
 
 // Wait for async unload teardown; if launchd could not terminate a running job (e.g. ENOTSUP on iDroid),
 // signal the remaining PID directly (SIGTERM then SIGKILL) so launchd can reap it and finish unloading.
-private func waitForUnload(_ targets: [(path: String, label: String)]) throws -> [[String: Any]] {
+// A service that no domain was willing to unload keeps its process.
+private func waitForUnload(_ targets: [(path: String, label: String)], unknown: Set<String>) throws -> [[String: Any]] {
     var rows = try readServiceRows(targets)
     if rows.allSatisfy({ $0["loaded"] as? Bool == false }) { return rows }
     func pollUnloaded(timeout: TimeInterval) throws -> Bool {
@@ -75,7 +89,7 @@ private func waitForUnload(_ targets: [(path: String, label: String)]) throws ->
     if try pollUnloaded(timeout: 2.0) { return rows }
     let selfPID = Int(getpid())
     func signalRemaining(_ sig: Int32) {
-        for row in rows where row["loaded"] as? Bool == true {
+        for row in rows where row["loaded"] as? Bool == true && !unknown.contains(row["path"] as? String ?? "") {
             if let pid = row["pid"] as? Int, pid > 0, pid != selfPID { _ = Darwin.kill(pid_t(pid), sig) }
         }
     }

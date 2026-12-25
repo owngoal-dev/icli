@@ -141,25 +141,38 @@ static NSDictionary *errorsFromReply(xpc_object_t reply) {
     return errs;
 }
 
-static char *batchJSON(uint64_t routine, uint64_t domain, const char *key, const char **items, int count, void (^cfg)(xpc_object_t)) {
+static NSMutableDictionary *batchCall(uint64_t routine, Domain domain, const char *key, const char **items, int count, void (^cfg)(xpc_object_t)) {
     xpc_object_t m = xpcDict(NULL), a = xpc_array_create(NULL, 0), reply = NULL;
     for (int i = 0; i < count; i++) xpc_array_set_string(a, XPC_ARRAY_APPEND, items[i]);
     xpc_dictionary_set_value(m, key, a);
     if (cfg) cfg(m);
-    int st = launchdRoutine(routine, domain, 0, m, &reply);
-    return statusJSON(st, @{@"errors": errorsFromReply(reply)});
+    int st = launchdRoutine(routine, domain.type, domain.handle, m, &reply);
+    return statusDict(st, @{@"errors": errorsFromReply(reply)});
 }
 
-char *icli_launchd_load_json(const char **paths, int count, bool load, bool override) {
-    return batchJSON(load ? RLoad : RUnload, DomainCaller, "paths", paths, count, ^(xpc_object_t m) {
+static NSMutableDictionary *loadCall(Domain domain, const char **paths, int count, bool load, bool override) {
+    return batchCall(load ? RLoad : RUnload, domain, "paths", paths, count, ^(xpc_object_t m) {
         xpc_dictionary_set_bool(m, "legacy-load", true);
         xpc_dictionary_set_bool(m, load ? "enable" : "disable", override);
         // Omit no-einprogress on unload: if launchd cannot terminate the job (e.g. ENOTSUP on iDroid),
         // it transitions the job to languishing and never replies. Callers wait and escalate in Services.swift.
     });
 }
+char *icli_launchd_load_json(const char **paths, int count, bool load, bool override) {
+    return icli_system_json(loadCall((Domain){DomainCaller, 0, nil}, paths, count, load, override));
+}
+char *icli_launchd_unload_elsewhere_json(const char *path, bool override) {
+    Domain d[2];
+    NSMutableDictionary *res = nil;
+    for (int i = 0, n = serviceDomains(d, true); i < n; i++) {
+        res = loadCall(d[i], &path, 1, false, override);
+        NSDictionary *error = [res[@"errors"] allValues].firstObject;
+        if ([error[@"code"] intValue] != LaunchdNoSuchService) break;
+    }
+    return icli_system_json(res);
+}
 char *icli_launchd_enable_json(const char *label, bool enable) {
-    return batchJSON(enable ? REnable : RDisable, DomainSystem, "names", &label, 1, nil);
+    return icli_system_json(batchCall(enable ? REnable : RDisable, (Domain){DomainSystem, 0, nil}, "names", &label, 1, nil));
 }
 
 static char *domainListJSON(const char *label) {
