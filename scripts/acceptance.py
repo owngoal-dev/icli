@@ -562,7 +562,9 @@ def unified_log(d):
 def extended_files(d):
     p = '/tmp/icli-acceptance/sample.plist'
     d.cli('fs', 'write', p, plistlib.dumps({'name': 'icli', 'count': 3}).decode())
-    assert p in d.cli('fs', 'find', '/tmp/icli-acceptance', '.plist')['matches'] and d.cli('fs', 'plist', p)['plist'] == {'name': 'icli', 'count': 3}
+    found = chk(d.cli('fs', 'find', '/tmp/icli-acceptance', '.plist'), truncated=False)
+    assert p in found['matches'] and d.cli('fs', 'plist', p)['plist'] == {'name': 'icli', 'count': 3}
+    assert len(chk(d.cli('fs', 'find', '/System/Library', 'a'), truncated=True)['matches']) == 500
 
 @case('filesystem_maintenance', 'runtime', ['fs mkdir', 'fs rm', 'fs link', 'fs chmod', 'fs chown', 'fs copy', 'fs move', 'fs plist-set'])
 def filesystem_maintenance(d):
