@@ -137,7 +137,14 @@ public func setServiceEnabled(_ label: String, enabled: Bool) throws -> [String:
 private let already: Set<Int> = [Int(EALREADY)]
 public func startService(_ label: String) throws -> [String: Any] { try serviceAction(label, "start", benign: already) { icli_launchd_start_json(label) } }
 public func stopService(_ label: String) throws -> [String: Any] { try serviceAction(label, "stop", benign: already) { icli_launchd_stop_json(label) } }
-public func removeService(_ label: String) throws -> [String: Any] { try serviceAction(label, "remove", benign: [113]) { icli_launchd_remove_json(label) } }
+public func removeService(_ label: String) throws -> [String: Any] {
+    // To this request launchd answers "no such process", not 113, for a service it does not have.
+    let result = try serviceAction(label, "remove", benign: [113, Int(ESRCH)]) { icli_launchd_remove_json(label) }
+    if result["unchanged"] as? Bool == true {
+        try ensure(serviceStatus(label)["loaded"] as? Bool == false, "launchd did not find \(label) to remove, but it is still loaded")
+    }
+    return result
+}
 
 public func kickstartService(_ label: String, kill: Bool) throws -> [String: Any] {
     try validateServiceLabel(label)
