@@ -283,7 +283,8 @@ def probe_script(d):
 
 @case('ax_tree_and_tap', 'ax', ['ui tree', 'ui tap'], fixture=True)
 def ax_tree(d):
-    poll(lambda: d.cli('ui', 'tree', expected=None), 5, pred=lambda r: any(e.get('identifier') == 'counter.increment' for e in r.get('elements', [])), msg=lambda r: f'TestHost accessibility did not become ready: {r}')
+    # The first query after a restart turns accessibility on, and the app then loads it: one query can take 8 s.
+    poll(lambda: d.cli('ui', 'tree', expected=None), 20, pred=lambda r: any(e.get('identifier') == 'counter.increment' for e in r.get('elements', [])), msg=lambda r: f'TestHost accessibility did not become ready: {r}')
     tree = chk(d.cli('ui', 'tree'), source='ax')
     assert tree['count'] > 3 and any(e.get('label') == 'Increment' for e in tree['elements'])
     assert d.after(0.2, 'ui', 'tap', 'Increment', '--match', 'exact')['counter'] == 1
@@ -913,11 +914,19 @@ def launchd_services(d):
         refused_unprivileged(d, 'svc', 'disable', label)
         assert svcs('remove', label)['accepted'] is True; time.sleep(0.5); chk(svc('status', label), loaded=False, running=False)
         assert st['pid'] not in d.pids('sleep'), 'daemon process survived unload'
+        chk(svcs('remove', label), accepted=True, unchanged=True)  # Maintainer scripts call it again until nothing is loaded.
         assert svcs('bootstrap', plist)['verified'] is True
         assert chk(svcs('bootout', plist), verified=True, errors={})['services'][0]['loaded'] is False and svcs('unload', plist)['unchanged'] is True
         assert chk(svcs('load', folder), verified=True)['services'][0]['path'] == f'{folder}/{label}.plist'
         time.sleep(1); assert svc('status', label)['running'] is True and svcs('unload', folder)['verified'] is True
-    finally: svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
+        # They also enter the folder and name the file alone, and take exit 0 of bootout to mean that the old job is gone.
+        def inside(*a): return d.run(['sh', '-c', 'cd "$1" && shift && exec "$@"', 'sh', copies, d.binary, 'svc', *a], sudo=True)
+        svcs('disable', label); r = inside('load', '--enable', f'{label}.plist'); assert r.returncode == 0, r.stdout + r.stderr
+        assert json.loads(r.stdout)['services'][0]['path'].endswith(f'/{label}.plist'); chk(svc('status', label), loaded=True, enabled=True)
+        for name in (plist, f'./{label}.plist', f'{label}.plist'):  # The first is another file with the same label.
+            r = inside('bootout', name); assert (r.returncode == 0) == (svc('status', label)['loaded'] is False), (name, r.stdout + r.stderr)
+        assert r.returncode == 0 and inside('bootout', 'no-such.plist').returncode != 0, r.stdout + r.stderr
+    finally: svcs('enable', label, expected=None); svcs('unload', plist, expected=None); d.rm(plist, folder, '/tmp/icli-daemon.plist', sudo=True, recursive=True)
     assert svc('status', label)['loaded'] is False
 
 @case('shutdown_refusals', 'system', ['device shutdown'])
