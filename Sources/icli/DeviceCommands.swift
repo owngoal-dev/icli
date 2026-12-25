@@ -4,7 +4,8 @@ import IcliKit
 struct Device: ParsableCommand {
     static let configuration = cfg("Device info and settings", subcommands: [
         Info.self, Jetsam.self, Brightness.self, Volume.self, Rotation.self, Network.self,
-        Ioreg.self, Devmode.self, Passcode.self, LowPower.self, Timezone.self, Reboot.self, Bootlogo.self
+        Ioreg.self, Devmode.self, Passcode.self, LowPower.self, Timezone.self, Reboot.self, Bootlogo.self,
+        Unlock.self, AutoLock.self
     ])
     struct Reboot: ParsableCommand {
         static let configuration = cfg("Request a full or userspace reboot (root); completion is proven by reconnecting")

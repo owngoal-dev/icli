@@ -506,6 +506,39 @@ def home_power(d):
         if not pc and not awake(d.cli('screen', 'info', expected=None)): d.wake_until(3, 0.3)
     d.fixture()
 
+@case('lock_screen_unlock', 'controls', ['device unlock'], fixture=True)
+def lock_screen_unlock(d):
+    unlock = d.sub('device', 'unlock')
+    unlock('--timeout', '0.5', expected=1)
+    t0 = time.monotonic(); chk(unlock(), locked=False, screen_off=False, was_locked=False, was_screen_off=False)
+    d.observations.append(f'device unlock on a lit, unlocked device took {time.monotonic() - t0:.1f} s.')
+    if (pc := d.check_passcode('device unlock ran only on the unlocked device.')) is None: return
+    try:
+        d.cli('button', 'power')
+        poll(lambda: (i := d.cli('screen', 'info'))['screen_off'] and i['locked'], 5, msg='the device did not turn off and lock after button power')
+        if pc:
+            assert unlock(expected=2)['error'] == 'device_locked' and d.cli('screen', 'info')['locked']
+            return d.wait_unlocked('button power')
+        chk(unlock(), locked=False, screen_off=False, was_locked=True, was_screen_off=True)
+        assert awake(d.cli('screen', 'info'))
+    finally:
+        if not pc and not awake(d.cli('screen', 'info', expected=None)): d.wake_until(3, 0.3)
+    d.fixture(); assert d.frontmost()['bundle_id'] == BUNDLE
+
+@case('auto_lock', 'controls', ['device auto-lock get', 'device auto-lock set'])
+def auto_lock(d):
+    al, prefs, never = d.sub('device', 'auto-lock'), d.sub('prefs'), 2**31 - 1
+    orig = al('get'); assert orig['auto_lock_seconds'], orig
+    key, minimum = ('com.apple.springboard', 'SBMinimumLockscreenIdleTime'), orig['lock_screen_minimum_seconds']
+    d.defer(lambda: chk(al('get'), **orig))
+    d.defer(prefs, *(('delete', *key) if minimum is None else ('write', *key, str(minimum), '--type', 'int')), expected=None)
+    d.defer(al, 'set', 'never' if orig['never'] else str(orig['auto_lock_seconds']), expected=None)
+    for seconds in (60, 180): chk(al('set', str(seconds)), auto_lock_seconds=seconds, never=False); assert al('get')['auto_lock_seconds'] == seconds
+    for change, want in (('never', dict(auto_lock_seconds=never, never=True, lock_screen_minimum_seconds=never)),
+                         ('120', dict(auto_lock_seconds=120, never=False, lock_screen_minimum_seconds=None))):
+        chk(al('set', change), **want); chk(al('get'), **want)
+    d.fail('0', 'soon', str(2**31), prefix=('device', 'auto-lock', 'set')); assert al('get')['auto_lock_seconds'] == 120
+
 @case('audio_buttons', 'controls', ['button volume-up', 'button volume-down', 'button mute'], fixture='audio-start')
 def audio_buttons(d):
     assert d.state()['audio_playing']

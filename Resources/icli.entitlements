@@ -128,6 +128,8 @@
 	<true/>
 	<key>com.apple.locationd.effective_bundle</key>
 	<true/>
+	<key>com.apple.managedconfiguration.feature-setting.maxInactivity</key>
+	<true/>
 	<key>com.apple.backboard.displaybrightness</key>
 	<true/>
 	<key>com.apple.CommCenter.fine-grained</key>

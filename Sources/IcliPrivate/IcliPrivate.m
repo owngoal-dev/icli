@@ -429,6 +429,19 @@ bool icli_wake(void) {
     return true;
 }
 
+bool icli_undim_screen(void) {
+    icli_private_init();
+    if (!pSBSUndimScreen) return false;
+    pSBSUndimScreen(); return true;
+}
+bool icli_springboard_started(void) {
+    int token = 0; uint64_t state = 0;
+    if (notify_register_check("com.apple.springboard.finishedstartup", &token) != NOTIFY_STATUS_OK) return false;
+    bool started = notify_get_state(token, &state) == NOTIFY_STATUS_OK && state != 0;
+    notify_cancel(token);
+    return started;
+}
+
 #if TARGET_OS_TV
 bool icli_deactivate_screen_saver(void) {
     id svc = loadSingleton("PineBoardServices", true, @"PBSSystemService", @"sharedInstance");

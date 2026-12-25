@@ -65,7 +65,8 @@ def environment(g):
 def read_only_commands(g):
     for cmd in (
         'button wake', 'device jetsam', 'device brightness get', 'device volume get', 'device rotation get', 'device rotation lock get',
-        'device network', 'device ioreg', 'device low-power get', 'device timezone get', 'screen describe', 'app search Settings',
+        'device network', 'device ioreg',
+        'device low-power get', 'device timezone get', 'screen describe', 'app search Settings',
         'app schemes', 'app binary com.apple.TVSettings', 'app data com.apple.TVSettings', 'fs ls /System/Library/CoreServices',
         'fs find /System/Library/CoreServices SystemVersion', 'fs plist /System/Library/CoreServices/SystemVersion.plist',
         'log syslog --seconds 2 --max-lines 20', 'log crashes', 'pkg repos', 'pkg tweaks', 'sb system-apps get',
@@ -88,6 +89,7 @@ def unavailable_on_tvos(g):
         'clipboard get', 'clipboard set x', 'screen tap 10 10', 'screen double-tap 10 10', 'screen long-press 10 10',
         'screen swipe --from-x 10 --from-y 10 --to-x 20 --to-y 20', 'screen drag --points [{"x":10,"y":10},{"x":20,"y":20}]',
         'screen touch down 10 10', 'screen click 10 10', 'screen scroll 10 10', 'ui tap anything',
+        'device unlock', 'device auto-lock get', 'device auto-lock set 60',
         'device rotation set 0', 'device rotation lock set on', 'app network get com.apple.TVSettings',
     ): assert g.cli(*cmd.split(), expected=1)['error'] == 'unavailable', cmd
 @case('launchd_lifecycle')
