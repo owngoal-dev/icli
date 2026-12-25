@@ -50,6 +50,11 @@ char *icli_ax_settings_json(void);
 bool icli_ax_setting_set(const char *feature, bool enabled);
 bool icli_ax_text_size_set(const char *name);
 
+bool icli_location_services_enabled(void);
+/// False when CoreLocation has no such call. locationd ignores an unentitled
+/// caller, so read the state back.
+bool icli_location_services_set(bool enabled);
+
 #ifdef __cplusplus
 }
 #endif

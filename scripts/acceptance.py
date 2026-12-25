@@ -783,6 +783,15 @@ def location_simulation(d):
         loc('clear')
     if real: d.observations.append('The real location was handed back before the final clear.')
 
+@case('location_services_switch', 'location', ['location services get', 'location services set'])
+def location_services_switch(d):
+    sw = d.sub('location', 'services'); orig = sw('get')['enabled']
+    d.defer(lambda: chk(sw('get'), enabled=orig)); d.defer(sw, 'set', onoff(orig), expected=None)
+    for want in (not orig, orig):
+        assert sw('set', onoff(want)) == {'enabled': want} == sw('get')
+        if not want: assert d.cli('location', 'get', expected=1)['message'] == 'Location Services are turned off'
+    sw('set', 'maybe', expected=1)
+
 @case('package_commands', 'packages', ['pkg list', 'pkg install', 'pkg remove', 'pkg tweaks', 'pkg status'])
 def packages(d):
     pkg, pkgs, marker = d.sub('pkg'), d.sub('pkg', sudo=True), d.install_prefix + MARKER

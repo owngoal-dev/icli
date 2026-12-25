@@ -128,6 +128,8 @@
 	<true/>
 	<key>com.apple.locationd.effective_bundle</key>
 	<true/>
+	<key>com.apple.locationd.authorizeapplications</key>
+	<true/>
 	<key>com.apple.managedconfiguration.feature-setting.maxInactivity</key>
 	<true/>
 	<key>com.apple.frontboardservices.display-layout-monitor</key>

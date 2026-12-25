@@ -105,3 +105,14 @@ extension Screen {
         }
     }
 }
+
+extension Location {
+    struct Services: ParsableCommand {
+        static let configuration = cfg("The Location Services switch", subcommands: [Get.self, Set.self])
+        struct Get: ParsableCommand { @OptionGroup var output: OutputOptions; func run() { emitLocked(output) { locationServices() } } }
+        struct Set: ParsableCommand {
+            @OptionGroup var output: OutputOptions; @Argument(help: "Turn Location Services on or off.") var value: String
+            func run() { emitLocked(output) { try setLocationServices(parseOnOff(value)) } }
+        }
+    }
+}

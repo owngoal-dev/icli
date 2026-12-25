@@ -49,3 +49,13 @@ public func currentLocation(timeout: Double = 10) throws -> [String: Any] {
     try ensure(timeout.isFinite && timeout > 0 && timeout <= 300, "timeout must be more than 0 and at most 300 seconds")
     return try readLocation(timeout: timeout)
 }
+
+/// The Location Services switch in Settings › Privacy & Security.
+public func locationServices() -> [String: Any] { ["enabled": icli_location_services_enabled()] }
+/// Ported from vphone.
+public func setLocationServices(_ enabled: Bool) throws -> [String: Any] {
+    try requireDeviceAvailable(icli_location_services_set(enabled), "CoreLocation cannot switch Location Services on this system")
+    try requireDeviceAvailable(pollDeviceCondition(timeout: 2, interval: 0.1) { icli_location_services_enabled() == enabled },
+                               "locationd did not turn Location Services \(enabled ? "on" : "off")")
+    return locationServices()
+}

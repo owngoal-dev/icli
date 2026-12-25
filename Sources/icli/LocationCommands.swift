@@ -5,7 +5,7 @@ struct Location: ParsableCommand {
     static let configuration = cfg(
         "Simulate the device location or read the current one",
         discussion: "A simulated location applies to every app and stays on after icli exits, until 'icli location clear'.",
-        subcommands: [Set.self, Clear.self, Get.self]
+        subcommands: [Set.self, Clear.self, Get.self, Services.self]
     )
     struct Set: ParsableCommand {
         static let configuration = cfg(
