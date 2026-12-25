@@ -1134,8 +1134,8 @@ def check_passcode_guards(root: Path, fail) -> None:
         pc_src = read_text(pc)
         nc = strip_swift(pc_src, strip_strings=False)
         masked = strip_swift(pc_src, strip_strings=True)
-        if not re.search(r"\bpasscodeFailureCeiling\s*=\s*4\b", masked):
-            fail("Passcode.swift: passcodeFailureCeiling must remain 4")
+        if not re.search(r"\bpasscodeFailureCeiling\s*=\s*3\b", masked):
+            fail("Passcode.swift: passcodeFailureCeiling must remain 3")
         if not re.search(r"\bdefaultPasscodeFailureLimit\s*=\s*3\b", masked):
             fail("Passcode.swift: defaultPasscodeFailureLimit must remain 3")
         for case_name, val in (("unlocked", 0), ("rejected", 3), ("rejectedCached", 4), ("refused", 5), ("systemError", 6)):

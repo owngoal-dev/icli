@@ -18,7 +18,7 @@ extension Device {
 
                 Nothing is attempted when the keybag is already unlocked, when this passcode was rejected before (the ledger keeps a salted digest of every rejected passcode until an unlock succeeds), when the failures reach --max-failures, or while the keybag backs off. icli never guesses or generates passcodes.
 
-                Exit status: 0 unlocked, 3 rejected now, 4 rejected before (not retried), 5 refused by a guard, 6 keybag error not counted.
+                Exit status: 0 unlocked, 3 rejected now, 4 rejected before (not retried), 5 refused by a guard, 6 the keybag did not try it.
                 """
             )
             @OptionGroup var output: OutputOptions

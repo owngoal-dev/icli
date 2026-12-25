@@ -2,8 +2,8 @@ import Foundation
 import IcliPrivate
 import IcliSystem
 
-// A fifth wrong passcode triggers iOS's one-minute delay; never make that attempt.
-public let passcodeFailureCeiling = 4
+// The fourth wrong passcode makes iOS wait a minute (Apple Platform Security; older systems wait after the fifth). Never make that attempt.
+public let passcodeFailureCeiling = 3
 public let defaultPasscodeFailureLimit = 3
 
 public enum PasscodeUnlockStatus: Int {
