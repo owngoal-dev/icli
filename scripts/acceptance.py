@@ -1232,6 +1232,11 @@ def userspace_reboot(d):
     wait_usable(d, max(120, d.unlock_wait())); assert d.cli('env')['platform_binary'] is True
     pids_after = svc_pids(); assert all(pids_after[n] != pids_before[n] for n in names), (pids_before, pids_after)
     d.observations.append(f'Userspace restart replaced system and UI services: {pids_before} -> {pids_after}; kernel boot time and boot session UUID remained unchanged.')
+    if d.run([d.binary, 'app', 'launch', BUNDLE]).returncode:
+        chk(d.cli('app', 'launch', 'com.apple.Preferences'), frontmost=True)
+        # iOS 15 and 16 forget the apps outside their own folders here; a jailbreak registers them again, a bare test system does not.
+        d.cli('app', 'register', d.jb('/Applications/IcliTestHost.app'), sudo=True)
+        d.observations.append('SpringBoard no longer knew TestHost after the userspace restart; `app register` brought it back.')
     d.fixture(); assert d.frontmost()['bundle_id'] == BUNDLE
 
 @case('device_reboot', 'reboot', ['device reboot'])
