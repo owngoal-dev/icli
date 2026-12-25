@@ -1448,11 +1448,11 @@ def springboard_restart(d):
         return r
     chk(trigger(before, 'sb respring', 3), method='frontboard_relaunch')
     poll(lambda: (d.cli('button', 'wake', expected=None), time.sleep(1), d.pids('SpringBoard', expected=None))[2], 30, 0, pred=lambda a: a and a != before, msg='SpringBoard did not restart')
-    assert awake(info := d.cli('screen', 'info')), info
-    trigger(d.pids('SpringBoard'), 'sb respring as root', sudo=True)
     def settled():
         """iOS 26 and later answer "unlocked" for some seconds, until the new SpringBoard shows its lock screen."""
         d.wake_until(30, 1, unlocked_only=True); time.sleep(4); return d.cli('screen', 'info')
+    poll(settled, 60, 0, pred=awake, msg='the device does not wake after sb respring')
+    trigger(d.pids('SpringBoard'), 'sb respring as root', sudo=True)
     poll(settled, 60, 0, pred=lambda i: i['locked'] is False, msg='the device stays locked after sb respring as root')
 
 def unsigned_code(binary):
