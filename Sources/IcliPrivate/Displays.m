@@ -121,11 +121,15 @@ char *icli_display_modes_json(void) {
 @end
 
 @implementation IcliLayoutObservation
+/// For a caller that stopped waiting. YES when the work had not begun, and then never does.
+- (BOOL)cancel {
+    @synchronized (self) { self.cancelled = YES; return self.started == 0; }
+}
+- (BOOL)begin {
+    @synchronized (self) { if (!self.cancelled) self.started = uptime(); return !self.cancelled; }
+}
 - (void)start {
-    CFRunLoopMode mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
-    if (!mode) { [self finish:nil reason:@"reading the display layout needs a process that runs its main run loop"]; return; }
-    CFRelease(mode);
-    self.started = uptime();
+    if (![self begin]) return;
     self.missing = [NSMutableSet set];
     @try {
         NSMutableArray *rows = [NSMutableArray array];
@@ -153,8 +157,10 @@ char *icli_display_modes_json(void) {
         return;
     }
     if (self.cancelled || uptime() - self.started >= 1.2) { [self finish:nil reason:@"FrontBoard reported no display layout"]; return; }
-    // FrontBoard delivers the first layout through this run loop, so yield to it.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self sample]; });
+    // FrontBoard delivers the first layout through this run loop, so yield to it. A timer also
+    // fires where the caller is a block of the main queue, which runs no other block meanwhile.
+    NSTimer *timer = [NSTimer timerWithTimeInterval:0.05 repeats:NO block:^(NSTimer *fired) { [self sample]; }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
 /// The display's pixels over its points, for systems whose FrontBoard does not say the scale (iOS 15).
 - (NSNumber *)pointScaleOf:(NSDictionary *)row {
@@ -217,9 +223,14 @@ NSDictionary *icli_display_layout(NSString **reason) {
     IcliLayoutObservation *observation = [IcliLayoutObservation new];
     observation.done = dispatch_semaphore_create(0);
     observation.slot = slot;
-    dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool { [observation start]; } });
+    if (NSThread.isMainThread) @autoreleasepool { [observation start]; } // the wait below runs the loop
+    else dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool {
+        CFRunLoopMode mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
+        if (mode) { CFRelease(mode); [observation start]; }
+        else if ([observation begin]) [observation finish:nil reason:@"reading the display layout needs a process that runs its main run loop"];
+    } });
     if (!icli_wait_running_main(observation.done, 1.5)) {
-        observation.cancelled = YES;
+        if ([observation cancel]) dispatch_semaphore_signal(slot);
         *reason = @"the main run loop did not answer the display layout request in time";
         return nil;
     }

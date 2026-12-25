@@ -19,7 +19,7 @@ public enum IcliError: Error {
         case let .forceRequired(action): "pass --force to \(action)"
         case let .unavailable(msg), let .failed(msg): msg
         case let .missing(name): "\(name) is not installed"
-        case let .commandFailed(result): "command exited with status \(result["status"] ?? 1)"
+        case let .commandFailed(result): result["message"] as? String ?? "command exited with status \(result["status"] ?? 1)"
         }
     }
     public var payload: [String: Any] {

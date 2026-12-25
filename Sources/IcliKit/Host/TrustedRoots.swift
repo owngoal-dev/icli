@@ -113,12 +113,15 @@ struct TrustStore {
 
     // MARK: Reading
 
-    /// Every domain that can be read. An older system may know only one of them.
+    /// Every domain this system has. One that is there but cannot be read is an error.
     private func stores() throws -> [(handle: OpaquePointer, roots: [Root])] {
         var found: [(OpaquePointer, [Root])] = [], failure: Error?
         for domain in Domain.allCases {
             guard let store = forDomain(domain.rawValue) else { continue }
-            do { try found.append((store, roots(in: store))) } catch { failure = failure ?? error }
+            do { try found.append((store, roots(in: store))) } catch let error as IcliError {
+                guard case .unavailable = error else { throw error }
+                failure = failure ?? error
+            }
         }
         if found.isEmpty { throw failure ?? IcliError.unavailable("The trust store is unavailable on this system.") }
         return found

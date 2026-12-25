@@ -69,27 +69,33 @@ public func networkIPv4(interface: String = "en0", owner: String = "Icli") throw
 }
 
 private func changeNetworkIPv4(
-    _ interface: String, owner: String, _ change: (NetworkConfiguration, [String: Any]) -> [String: Any]) throws -> [String: Any] {
+    _ interface: String, owner: String, _ change: (NetworkConfiguration, [String: Any]) throws -> [String: Any]) throws -> [String: Any] {
     try validateNetworkSettings(interface: interface, owner: owner)
     let preferences = try NetworkPreferences()
     try preferences.lock()
     var services = preferences["NetworkServices"]
-    let (id, before) = try networkService(interface, in: services), after = change(NetworkConfiguration(owner: owner), before)
+    let (id, before) = try networkService(interface, in: services), after = try change(NetworkConfiguration(owner: owner), before)
     let changed = !NetworkConfiguration.same(before, after)
     if changed { services[id] = after; try preferences.store(services, for: "NetworkServices") }
     return ipv4Report(interface, id, after, owner: owner).merging(["changed": changed]) { $1 }
 }
 
 /// Gives the interface a fixed address. It applies at once and stays over a
-/// restart. Answers what networkIPv4 does, without `active`, and `changed`.
+/// restart. Without `dns` the DNS settings stay as they are. An address that
+/// `owner` did not set, such as one typed into Settings, is replaced only with
+/// `force`. Answers what networkIPv4 does, without `active`, and `changed`.
 public func setNetworkIPv4Manual(
-    interface: String = "en0", address: String, subnetMask: String, router: String, dns: [String] = [], owner: String = "Icli") throws -> [String: Any] {
+    interface: String = "en0", address: String, subnetMask: String, router: String, dns: [String] = [], force: Bool = false,
+    owner: String = "Icli") throws -> [String: Any] {
     let settings = NetworkConfiguration.Manual(address: address, subnetMask: subnetMask, router: router, dns: dns)
     if let problem = settings.problem { throw IcliError.failed(problem) }
-    return try changeNetworkIPv4(interface, owner: owner) { $0.manual(settings, in: $1) }
+    return try changeNetworkIPv4(interface, owner: owner) { configuration, service in
+        guard force || !configuration.isForeignManual(service) else { throw IcliError.forceRequired("replace a fixed address that was set in another way") }
+        return configuration.manual(settings, in: service)
+    }
 }
 
-/// Puts the interface back on DHCP. Manual settings that `owner` did not write,
+/// Puts the interface on DHCP, with the DNS settings from before. Manual settings that `owner` did not write,
 /// such as an address typed into Settings, are left alone and reported with
 /// `changed: false`, unless `force` is set.
 public func setNetworkIPv4DHCP(interface: String = "en0", force: Bool = false, owner: String = "Icli") throws -> [String: Any] {

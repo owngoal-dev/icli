@@ -13,7 +13,9 @@ import Foundation
 /// returns that address alone, at once, without a query on the wire or a cached
 /// answer. The hosts file itself is on the sealed, read-only system volume. The
 /// records end with the process, so a daemon keeps one `StaticHostNames`, gives
-/// it a path to save to and calls `restore` when it starts.
+/// it a path to save to and calls `restore` when it starts. When mDNSResponder
+/// goes away it takes the records with it; they are registered again once it is
+/// back, and `describe` leaves them out until then.
 ///
 /// Use names that end in `.local`. mDNSResponder of macOS 27 refuses every
 /// other name (kDNSServiceErr_BadParam); other systems were not tried.
@@ -33,6 +35,8 @@ public final class StaticHostNames: @unchecked Sendable {
     private var replies: Replies?
     private var entries: [Entry] = []
     private var configured = false
+    /// Counts the changes, so that an older attempt to bring names back stops.
+    private var generation = 0
 
     /// `savePath` is a property list that `set` writes and `restore` reads.
     public init(savePath: String? = nil) { self.savePath = savePath }
@@ -82,11 +86,21 @@ public final class StaticHostNames: @unchecked Sendable {
     private final class Replies: @unchecked Sendable {
         let arrived = DispatchSemaphore(value: 0)
         private let lock = NSLock()
-        private var refusal: DNSServiceErrorType?
+        private var refusal: DNSServiceErrorType?, lost: (@Sendable () -> Void)?
         var error: DNSServiceErrorType? { lock.withLock { refusal } }
         func add(_ code: DNSServiceErrorType) {
-            if code != kDNSServiceErr_NoError { lock.withLock { refusal = refusal ?? code } }
-            arrived.signal()
+            let notify = lock.withLock { () -> (@Sendable () -> Void)? in
+                guard code != kDNSServiceErr_NoError else { return nil }
+                refusal = refusal ?? code
+                defer { lost = nil }
+                return lost
+            }
+            arrived.signal(); notify?()
+        }
+        /// `action` runs once, at the first error from now on or at once when there was one.
+        func onLoss(_ action: @escaping @Sendable () -> Void) {
+            let already = lock.withLock { () -> Bool in if refusal == nil { lost = action }; return refusal != nil }
+            if already { action() }
         }
     }
 
@@ -94,6 +108,7 @@ public final class StaticHostNames: @unchecked Sendable {
         // An error after the names were in place means that mDNSResponder went
         // away and took the records with it.
         let changed = wanted != entries || replies?.error != nil
+        generation += 1
         if changed {
             let before = entries
             withdraw()
@@ -142,6 +157,23 @@ public final class StaticHostNames: @unchecked Sendable {
             try check(replies.error ?? DNSServiceErrorType(kDNSServiceErr_NoError), "the names")
         } catch { withdraw(); throw error }
         entries = wanted
+        replies.onLoss { [weak self] in
+            // Not on `queue`: closing the connection waits for it.
+            DispatchQueue.global(qos: .utility).async { self?.registerAgain(wanted, after: replies) }
+        }
+    }
+
+    private func registerAgain(_ wanted: [Entry], after lost: Replies) {
+        let current = lock.withLock { () -> Int? in
+            guard replies === lost else { return nil }
+            withdraw(); return generation
+        }
+        if let current { registerAgain(wanted, generation: current, attempts: 60) }
+    }
+    private func registerAgain(_ wanted: [Entry], generation expected: Int, attempts: Int) {
+        let done = lock.withLock { generation != expected || (try? register(wanted)) != nil }
+        guard !done, attempts > 1 else { return }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { [weak self] in self?.registerAgain(wanted, generation: expected, attempts: attempts - 1) }
     }
 
     private func save(_ entries: [Entry]) throws {

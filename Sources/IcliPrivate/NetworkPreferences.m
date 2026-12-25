@@ -51,10 +51,18 @@ CFPropertyListRef icli_network_preferences_copy(void *preferences, CFStringRef k
 }
 int icli_network_preferences_store(void *preferences, CFStringRef key, CFPropertyListRef value, const char **step) {
     CFTypeRef prefs = ((NetworkPreferences *)preferences)->prefs;
-    *step = "SCPreferencesSetValue"; if (!pSetValue(prefs, key, value)) return lastError();
-    *step = "SCPreferencesCommitChanges"; if (!pCommit(prefs)) return lastError();
-    *step = "SCPreferencesApplyChanges"; if (!pApply(prefs)) return lastError();
-    return IcliNetworkPreferencesOK;
+    CFPropertyListRef before = icli_network_preferences_copy(preferences, key);
+    int status = IcliNetworkPreferencesOK;
+    *step = "SCPreferencesSetValue";
+    if (!pSetValue(prefs, key, value)) status = lastError();
+    else if (*step = "SCPreferencesCommitChanges", !pCommit(prefs)) status = lastError();
+    else if (*step = "SCPreferencesApplyChanges", !pApply(prefs)) {
+        status = lastError();
+        // Stored but not in use: take it back, or the next restart would bring it.
+        if (before && pSetValue(prefs, key, before)) pCommit(prefs);
+    }
+    if (before) CFRelease(before);
+    return status;
 }
 void icli_network_preferences_close(void *preferences) {
     NetworkPreferences *handle = preferences;

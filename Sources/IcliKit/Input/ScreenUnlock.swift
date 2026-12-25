@@ -65,7 +65,10 @@ private func startingLockStatus(timeout: TimeInterval) throws -> IcliLockStatus 
         usleep(100_000)
         return busy(icli_lock_status()) ? nil : status
     }
-    return settled ?? icli_lock_status()
+    if let settled { return settled }
+    let status = icli_lock_status()
+    guard busy(status) else { throw IcliError.unavailable("SpringBoard has not finished starting; try again in a moment.") }
+    return status
 }
 
 /// A SpringBoard that has run for a minute has started, whether or not this

@@ -133,8 +133,12 @@ static NSDictionary *elementsResult(int pid, int shell, int max_elements) {
     if (shell > 0 && shell != pid) appendElements(shell, YES, rows, (NSUInteger)max_elements, deadline, &truncated);
     NSUInteger system = rows.count;
     int error = appendElements(pid, NO, rows, (NSUInteger)max_elements, deadline, &truncated);
-    if (error && !system) return @{@"error": [NSString stringWithFormat:@"AX element query failed (%d)", error], @"pid": @(pid)};
-    return @{@"source": @"ax", @"pid": @(pid), @"elements": rows, @"count": @(rows.count), @"system_elements": @(system), @"truncated": @(truncated)};
+    NSString *problem = error ? [NSString stringWithFormat:@"AX element query failed (%d)", error] : nil;
+    if (problem && !system) return @{@"error": problem, @"pid": @(pid)};
+    NSMutableDictionary *result = [@{@"source": @"ax", @"pid": @(pid), @"elements": rows, @"count": @(rows.count), @"truncated": @(truncated),
+                                     @"app_elements": @(rows.count - system)} mutableCopy];
+    result[@"app_error"] = problem;
+    return result;
 }
 
 static NSDictionary *hitElement(int pid, double x, double y, int *error) {
@@ -169,7 +173,7 @@ static char *runAXQuery(NSDictionary *(^query)(void), BOOL (^isEmpty)(NSDictiona
 char *icli_ax_elements_json(int pid, int shell, int max_elements) {
     if (pid <= 0 || max_elements < 1 || max_elements > 2000) return icli_err_json(@"invalid AX query");
     if (!prepareAX()) return icli_err_json(@"AX runtime unavailable");
-    return runAXQuery(^{ return elementsResult(pid, shell, max_elements); }, ^BOOL(NSDictionary *r) { return [r[@"count"] unsignedIntegerValue] == 0; });
+    return runAXQuery(^{ return elementsResult(pid, shell, max_elements); }, ^BOOL(NSDictionary *r) { return [r[@"app_elements"] unsignedIntegerValue] == 0; });
 }
 char *icli_ax_element_at_json(int pid, int shell, double x, double y) {
     if (pid <= 0 || !prepareAX() || !hitTest) return icli_err_json(@"AX hit testing unavailable");

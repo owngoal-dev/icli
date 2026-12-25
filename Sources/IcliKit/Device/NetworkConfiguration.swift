@@ -8,10 +8,13 @@ import Foundation
 /// `System/Network/HostNames`.
 struct NetworkConfiguration {
     typealias Dictionary = [String: Any]
-    /// Settings written here carry `<owner>Managed`, and a replaced host name is
-    /// kept under `<owner>OriginalLocalHostName`. Only marked ones are undone.
+    /// Settings written here carry `<owner>Managed` and keep the DNS settings they
+    /// replaced under `<owner>OriginalDNS`; a host name is kept beside the one it
+    /// replaced. Only marked ones are undone.
     let owner: String
     private var managedKey: String { owner + "Managed" }
+    private var originalDNSKey: String { owner + "OriginalDNS" }
+    private var nameKey: String { owner + "LocalHostName" }
     private var originalNameKey: String { owner + "OriginalLocalHostName" }
 
     struct Manual {
@@ -54,20 +57,36 @@ struct NetworkConfiguration {
         return out
     }
 
+    /// A fixed address that somebody else set, such as one typed into Settings.
+    func isForeignManual(_ service: Dictionary) -> Bool {
+        let ipv4 = service["IPv4"] as? Dictionary ?? [:]
+        return ipv4["ConfigMethod"] as? String == "Manual" && !marked(ipv4)
+    }
+
+    /// The service on a fixed address. Without DNS servers of its own it keeps
+    /// the DNS settings that were there before this owner's.
     func manual(_ settings: Manual, in service: Dictionary) -> Dictionary {
-        let ipv4: Dictionary = [
+        let dns = originalDNS(of: service)
+        var ipv4: Dictionary = [
             "ConfigMethod": "Manual", "Addresses": [settings.address], "SubnetMasks": [settings.subnetMask],
             "Router": settings.router, managedKey: true,
         ]
-        return replacing(service, ipv4: ipv4, dns: settings.dns.isEmpty ? [:] : ["ServerAddresses": settings.dns, managedKey: true])
+        if !settings.dns.isEmpty, !dns.isEmpty { ipv4[originalDNSKey] = dns }
+        return replacing(service, ipv4: ipv4, dns: settings.dns.isEmpty ? dns : ["ServerAddresses": settings.dns, managedKey: true])
     }
 
     /// The service on DHCP. Manual settings without the mark are somebody
     /// else's, such as an address typed into Settings: they stay unless `force`.
     func dhcp(in service: Dictionary, force: Bool) -> Dictionary {
-        let ipv4 = service["IPv4"] as? Dictionary ?? [:], dns = service["DNS"] as? Dictionary ?? [:]
+        let ipv4 = service["IPv4"] as? Dictionary ?? [:]
         guard marked(ipv4) || (force && ipv4["ConfigMethod"] as? String != "DHCP") else { return service }
-        return replacing(service, ipv4: ["ConfigMethod": "DHCP"], dns: marked(dns) ? [:] : dns)
+        return replacing(service, ipv4: ["ConfigMethod": "DHCP"], dns: originalDNS(of: service))
+    }
+
+    /// The DNS settings without this owner's: the ones they replaced, or the present ones.
+    private func originalDNS(of service: Dictionary) -> Dictionary {
+        let dns = service["DNS"] as? Dictionary ?? [:]
+        return marked(dns) ? (service["IPv4"] as? Dictionary)?[originalDNSKey] as? Dictionary ?? [:] : dns
     }
 
     private func marked(_ settings: Dictionary) -> Bool { settings[managedKey] as? Bool ?? false }
@@ -87,17 +106,26 @@ struct NetworkConfiguration {
     static func hostNames(in system: Dictionary) -> Dictionary { (system["Network"] as? Dictionary)?["HostNames"] as? Dictionary ?? [:] }
 
     func describe(hostNames names: Dictionary) -> Dictionary {
-        ["local_host_name": names["LocalHostName"] as? String ?? NSNull(), "managed": names[originalNameKey] != nil]
+        ["local_host_name": names["LocalHostName"] as? String ?? NSNull(), "managed": isOwn(names)]
     }
 
-    /// `System` with the host name replaced, or with nil the replaced one put back.
+    /// Whether the present name is the one this owner set, and not one that somebody chose later.
+    private func isOwn(_ names: Dictionary) -> Bool {
+        guard names[originalNameKey] != nil else { return false }
+        guard let own = names[nameKey] as? String else { return true } // a mark without the name, as vphone wrote it
+        return own == names["LocalHostName"] as? String
+    }
+
+    /// `System` with the host name replaced, or with nil the replaced one put
+    /// back. A name that somebody chose in the meantime stays.
     func hostName(_ name: String?, in system: Dictionary) -> Dictionary {
         var system = system, network = system["Network"] as? Dictionary ?? [:], names = Self.hostNames(in: system)
         if let name {
-            if names[originalNameKey] == nil { names[originalNameKey] = names["LocalHostName"] as? String ?? "" }
-            names["LocalHostName"] = name
-        } else if let original = names.removeValue(forKey: originalNameKey) as? String {
-            names["LocalHostName"] = original.isEmpty ? nil : original
+            if !isOwn(names) { names[originalNameKey] = names["LocalHostName"] as? String ?? "" }
+            names["LocalHostName"] = name; names[nameKey] = name
+        } else if let original = names[originalNameKey] as? String {
+            if isOwn(names) { names["LocalHostName"] = original.isEmpty ? nil : original }
+            names[originalNameKey] = nil; names[nameKey] = nil
         } else { return system }
         network["HostNames"] = names; system["Network"] = network
         return system

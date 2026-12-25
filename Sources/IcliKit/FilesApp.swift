@@ -2,8 +2,6 @@ import Darwin
 import Foundation
 import IcliSystem
 
-private let mobile: [FileAttributeKey: Any] = [.ownerAccountID: 501, .groupOwnerAccountID: 501]
-
 /// The folder that the Files app shows as On My iPhone or On My iPad. It lies
 /// in an app group's container, whose name differs on every device.
 public func filesAppStorage() throws -> String {
@@ -29,52 +27,70 @@ public func filesAppStorage() throws -> String {
 /// owned by mobile, folders 755 and files 644, no extended attributes. So the
 /// copy is made ready under a hidden name and then renamed.
 ///
+/// mobile owns these folders and the caller is usually root, so no link in them
+/// is followed, and everything goes through descriptors of what was opened.
+///
 /// Ported from vphone.
 public func saveToFilesApp(_ source: String, name: String? = nil, folder: String? = nil) throws -> [String: Any] {
-    let manager = FileManager.default, root = try filesAppStorage()
-    let file = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
-    let name = name ?? (source as NSString).lastPathComponent
+    let root = try filesAppStorage(), name = name ?? (source as NSString).lastPathComponent
     try requireFileName(name, "name")
-    try ensure(manager.attributesOfItem(atPath: file)[.type] as? FileAttributeType == .typeRegular, "not a regular file: \(source)")
+    if let folder { try requireFileName(folder, "folder") }
 
-    var directory = root
-    if let folder { try requireFileName(folder, "folder"); directory += "/" + folder }
-    for path in directory == root ? [root] : [root, directory] where !manager.fileExists(atPath: path) {
-        try manager.createDirectory(atPath: path, withIntermediateDirectories: false, attributes: mobile.merging([.posixPermissions: 0o755]) { $1 })
-    }
+    let input = open(source, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    try ensure(input >= 0, "cannot open \(source): \(errnoMessage())")
+    defer { close(input) }
+    var info = stat()
+    try ensure(fstat(input, &info) == 0 && info.st_mode & S_IFMT == S_IFREG, "not a regular file: \(source)")
 
-    let staged = "\(directory)/.\(UUID().uuidString)"
+    // /var is a link of the system's own; below it none is expected.
+    let container = (root as NSString).deletingLastPathComponent
+    let parent = open(container.hasPrefix("/var/") ? "/private" + container : container, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+    try ensure(parent >= 0, "cannot open \(container): \(errnoMessage())")
+    defer { close(parent) }
+    let storage = try openFolder((root as NSString).lastPathComponent, in: parent)
+    defer { close(storage) }
+    let directory = try folder.map { try openFolder($0, in: storage) } ?? dup(storage)
+    try ensure(directory >= 0, "cannot open the folder: \(errnoMessage())")
+    defer { close(directory) }
+
+    let staged = ".\(UUID().uuidString)", output = openat(directory, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    try ensure(output >= 0, "cannot create a file: \(errnoMessage())")
     var saved = false
-    defer { if !saved { try? manager.removeItem(atPath: staged) } }
-    try manager.copyItem(atPath: file, toPath: staged)
-    try manager.setAttributes(mobile.merging([.posixPermissions: 0o644]) { $1 }, ofItemAtPath: staged)
-    try removeExtendedAttributes(staged)
+    defer { close(output); if !saved { unlinkat(directory, staged, 0) } }
+    // The data alone: attributes of the source would keep Files from listing the copy.
+    try ensure(fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) == 0, "cannot copy \(source): \(errnoMessage())")
+    try giveToMobile(output, mode: 0o644)
 
     let stem = (name as NSString).deletingPathExtension, suffix = (name as NSString).pathExtension
     for number in 1 ... 10000 {
         let candidate = number == 1 ? name : suffix.isEmpty ? "\(stem) \(number)" : "\(stem) \(number).\(suffix)"
-        let destination = directory + "/" + candidate
-        if renamex_np(staged, destination, UInt32(RENAME_EXCL)) == 0 {
+        if renameatx_np(directory, staged, directory, candidate, UInt32(RENAME_EXCL)) == 0 {
             saved = true
-            return ["path": destination, "name": candidate, "folder": folder ?? ""]
+            return ["path": ([root] + (folder.map { [$0] } ?? []) + [candidate]).joined(separator: "/"), "name": candidate, "folder": folder ?? ""]
         }
         try ensure(errno == EEXIST, "cannot save \(candidate): \(errnoMessage())")
     }
     throw IcliError.failed("too many files are named \(name)")
 }
 
-private func requireFileName(_ value: String, _ what: String) throws {
-    try ensure(!value.isEmpty && value != "." && value != ".." && !value.contains("/") && !value.contains("\0"), "\(what) must be a single file name")
+/// Opens the folder `name` of `parent`, made when it is missing. The caller closes it.
+private func openFolder(_ name: String, in parent: Int32) throws -> Int32 {
+    func open() -> Int32 { openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
+    var folder = open()
+    if folder < 0, errno == ENOENT {
+        let made = mkdirat(parent, name, 0o755) == 0
+        try ensure(made || errno == EEXIST, "cannot create the folder \(name): \(errnoMessage())")
+        folder = open()
+        if made, folder >= 0 { do { try giveToMobile(folder, mode: 0o755) } catch { close(folder); throw error } }
+    }
+    try ensure(folder >= 0, "cannot open the folder \(name): \(errnoMessage())")
+    return folder
 }
 
-private func removeExtendedAttributes(_ path: String) throws {
-    let size = listxattr(path, nil, 0, XATTR_NOFOLLOW)
-    guard size > 0 else { return }
-    var names = [CChar](repeating: 0, count: size)
-    let length = listxattr(path, &names, size, XATTR_NOFOLLOW)
-    guard length > 0 else { return }
-    for name in names.prefix(length).split(separator: 0) {
-        let attribute = String(decoding: name.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        try ensure(removexattr(path, attribute, XATTR_NOFOLLOW) == 0 || errno == ENOATTR, "cannot remove \(attribute): \(errnoMessage())")
-    }
+private func giveToMobile(_ file: Int32, mode: mode_t) throws {
+    try ensure(fchown(file, 501, 501) == 0 && fchmod(file, mode) == 0, "cannot hand the copy to mobile: \(errnoMessage())")
+}
+
+private func requireFileName(_ value: String, _ what: String) throws {
+    try ensure(!value.isEmpty && value != "." && value != ".." && !value.contains("/") && !value.contains("\0"), "\(what) must be a single file name")
 }

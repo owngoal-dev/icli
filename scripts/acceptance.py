@@ -724,6 +724,11 @@ def files_app(d):
     assert d.b64read(path, sudo=True) == data and d.b64read(src) == data
     assert len(d.cli('fs', 'ls', path.rsplit('/', 1)[0], sudo=True)['entries']) == 2
     d.fail(f'{src} --name a/b', f'{src} --folder ..', '/tmp', prefix=('fs', 'save-to-files'), sudo=True)
+    # mobile can put a link there; root must not write or change anything behind it.
+    storage, behind, link = path.rsplit('/', 2)[0], tmp('files-behind'), folder + '-link'
+    d.ok(['mkdir', '-m', '700', behind], sudo=True); d.defer(d.rm, behind, storage + '/' + link, sudo=True, recursive=True)
+    d.ok(['ln', '-s', behind, d.sh(storage + '/' + link)], sudo=True)
+    save(src, '--folder', link, expected=1); assert d.stat('%u:%a', behind, sudo=True) == '0:700' and d.run(['ls', '-A', behind], sudo=True).stdout == ''
 
 @case('extended_app_metadata', 'apps', ['app search', 'app open', 'app handlers', 'app schemes', 'app binary', 'app data', 'proc list'], fixture=True)
 def extended_apps(d):

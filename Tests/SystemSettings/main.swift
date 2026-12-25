@@ -45,6 +45,18 @@ func ipv4Settings() throws {
     let forced = network.dhcp(in: typed, force: true)
     try check(same(network.describe(forced), ["method": "dhcp", "managed": false, "dns": ["8.8.8.8"]]), "forced: \(forced)")
 
+    // The DNS settings somebody else made stay without new servers, and come back after them.
+    try check(network.isForeignManual(typed) && !network.isForeignManual(manual) && !network.isForeignManual(wifi), "whose fixed address it is")
+    var searching = wifi; searching["DNS"] = ["ServerAddresses": ["8.8.8.8"], "SearchDomains": ["lan"]]
+    let own = network.manual(fixed, in: searching), without = NetworkConfiguration.Manual(address: "10.0.0.2", subnetMask: "255.0.0.0", router: "10.0.0.1", dns: [])
+    try check(PropertyListSerialization.propertyList(own, isValidFor: .binary) && same(own["DNS"] as? [String: Any] ?? [:], ["ServerAddresses": fixed.dns, "IcliManaged": true]), "own DNS: \(own)")
+    for changed in [own, network.manual(fixed, in: own), network.manual(without, in: searching), network.manual(without, in: own)] {
+        try check(NetworkConfiguration.same(network.dhcp(in: changed, force: false), searching), "DHCP does not bring the DNS settings back: \(changed)")
+    }
+    for changed in [network.manual(without, in: searching), network.manual(without, in: own)] {
+        try check(same(changed["DNS"] as? [String: Any] ?? [:], searching["DNS"] as? [String: Any] ?? [:]), "an address without DNS servers changed them: \(changed)")
+    }
+
     // Without DNS servers there is no DNS entry to leave behind.
     var bare = wifi; bare["DNS"] = nil
     let quiet = NetworkConfiguration.Manual(address: "10.0.0.2", subnetMask: "255.255.255.252", router: "10.0.0.1", dns: [])
@@ -72,6 +84,15 @@ func hostName() throws {
     try check(NetworkConfiguration.same(network.hostName(nil, in: second), system), "restoring does not give the first name back")
     try check(NetworkConfiguration.same(network.hostName(nil, in: system), system), "restoring changed a name that is not ours")
     try check(NetworkConfiguration.same(NetworkConfiguration(owner: "Other").hostName(nil, in: first), first), "restoring undid another owner's name")
+    // A name chosen in Settings after icli's stays, and is the one a later change comes back to.
+    var renamed = second, part = renamed["Network"] as? [String: Any] ?? [:], names = part["HostNames"] as? [String: Any] ?? [:]
+    names["LocalHostName"] = "chosen"; part["HostNames"] = names; renamed["Network"] = part
+    let kept = network.hostName(nil, in: renamed)
+    try check(same(report(renamed), ["local_host_name": "chosen", "managed": false]) && same(NetworkConfiguration.hostNames(in: kept), ["LocalHostName": "chosen"]), "restoring over a chosen name: \(kept)")
+    try check(same(report(network.hostName(nil, in: network.hostName("three", in: renamed))), ["local_host_name": "chosen", "managed": false]), "a chosen name is not brought back")
+    // The mark of vphone's older versions has no name beside it.
+    names["IcliLocalHostName"] = nil; part["HostNames"] = names
+    try check(same(report(network.hostName(nil, in: ["Network": part])), ["local_host_name": "iPhone", "managed": false]), "an older mark is not undone")
     let unnamed = network.hostName(nil, in: network.hostName("one", in: [:]))
     try check(NetworkConfiguration.hostNames(in: unnamed).isEmpty && report(unnamed)["local_host_name"] is NSNull, "a device without a name: \(unnamed)")
     for good in ["a", "iPhone-2", "0", String(repeating: "x", count: 63)] { try check(NetworkConfiguration.isHostLabel(good), "\(good) refused") }

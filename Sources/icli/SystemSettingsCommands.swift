@@ -15,17 +15,18 @@ extension Net {
             struct Manual: ParsableCommand {
                 static let configuration = cfg(
                     "Give the interface a fixed address",
-                    discussion: "It applies at once, which ends connections over the old address, and stays over a restart. 'net ipv4 set dhcp' undoes it."
+                    discussion: "It applies at once, which ends connections over the old address, and stays over a restart. Without --dns the DNS settings stay as they are. 'net ipv4 set dhcp' goes back to DHCP and to the DNS settings from before."
                 )
                 @OptionGroup var output: OutputOptions; @Option var interface: String = "en0"
                 @Option(help: "Address, such as 192.168.1.20") var address: String
                 @Option(help: "Subnet mask, such as 255.255.255.0") var subnetMask: String
                 @Option(help: "Address of the router") var router: String
                 @Option(help: "Address of a DNS server; repeat for more than one") var dns: [String] = []
-                func run() { emitLocked(output) { try setNetworkIPv4Manual(interface: interface, address: address, subnetMask: subnetMask, router: router, dns: dns) } }
+                @Flag(help: "Also replace a fixed address that icli did not set, such as one typed into Settings.") var force = false
+                func run() { emitLocked(output) { try setNetworkIPv4Manual(interface: interface, address: address, subnetMask: subnetMask, router: router, dns: dns, force: force) } }
             }
             struct DHCP: ParsableCommand {
-                static let configuration = cfg("Undo the fixed address icli set", commandName: "dhcp")
+                static let configuration = cfg("Go back to DHCP from the fixed address icli set", commandName: "dhcp")
                 @OptionGroup var output: OutputOptions; @Option var interface: String = "en0"
                 @Flag(help: "Also replace a fixed address that icli did not set, such as one typed into Settings.") var force = false
                 func run() { emitLocked(output) { try setNetworkIPv4DHCP(interface: interface, force: force) } }

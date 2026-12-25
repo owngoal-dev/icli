@@ -148,7 +148,8 @@ public func uiElements(
     if visibleOnly { elements = elements.filter { $0["visible"] as? Bool == true } }
     if clickableOnly { elements = elements.filter { $0["clickable"] as? Bool == true } }
     if let limit { elements = Array(elements.prefix(limit)) }
-    result["elements"] = elements; result["count"] = elements.count; return result
+    result["elements"] = elements; result["count"] = elements.count
+    result["app_elements"] = elements.filter { $0["system"] == nil }.count; return result
 }
 
 public func describeScreen() throws -> [String: Any] {
@@ -207,7 +208,10 @@ public struct ElementSelector {
 private func selectedElements(_ selector: ElementSelector) throws -> [[String: Any]] {
     let result = try uiElements(maxElements: 2000)
     try ensure(result["truncated"] as? Bool != true, "AX query was truncated; narrow the screen before selecting an element")
-    return appDicts(result, "elements").filter(selector.matches)
+    let hits = appDicts(result, "elements").filter(selector.matches)
+    // Only the system answered, with an alert over the app, so a miss says nothing about the app.
+    if hits.isEmpty, let problem = result["app_error"] as? String { throw IcliError.failed(problem) }
+    return hits
 }
 
 public func tapElement(_ selector: ElementSelector) throws -> [String: Any] {
