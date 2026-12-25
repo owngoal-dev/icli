@@ -1040,7 +1040,11 @@ def app_network(d):
     net = d.sub('app', 'network')
     if not d.cli('svc', 'status', 'com.apple.CommCenter')['loaded']:
         assert 'CoreTelephony' in net('get', BUNDLE, expected=1)['message']; return d.observations.append('CommCenter, which keeps the network policy of apps, does not run on this device.')
-    before = net('get', BUNDLE)
+    # On a virtual device without a modem CommCenter of iOS 27.3 answers both requests with EAGAIN, 35 in the POSIX domain (1).
+    refused = f'(status {35 << 32 | 1})'
+    if refused in (before := net('get', BUNDLE, expected=None)).get('message', ''):
+        for command in ('get', 'repair'): assert refused in net(command, BUNDLE, sudo=True, expected=1)['message']
+        return d.observations.append('CommCenter answers EAGAIN: this device has no network policy service. icli reports that; app network repair was not tested.')
     assert before['bundle_id'] == BUNDLE and isinstance(before['allowed'], bool) and 'kCTWiFiDataUsagePolicy' in before['policy'], before
     chk(net('repair', BUNDLE, sudo=True), allowed=True, changed=not before['allowed'])
     pol = net('get', BUNDLE)['policy']
