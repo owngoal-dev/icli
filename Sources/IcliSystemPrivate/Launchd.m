@@ -87,10 +87,13 @@ static int launchdRoutine(uint64_t routine, uint64_t domain, uint64_t handle, xp
     return st;
 }
 
+// A remove answers ESRCH for a service the domain does not have. To other requests that can mean a service without a process.
+static bool isMissing(uint64_t routine, int status) { return status == LaunchdNoSuchService || (routine == RRemove && status == ESRCH); }
+
 static int serviceCall(uint64_t routine, xpc_object_t msg, xpc_object_t (^make)(void), NSString **domain, xpc_object_t *reply) {
     Domain d[2];
     int n = serviceDomains(d, true), st = LaunchdNoSuchService;
-    for (int i = 0; i < n && st == LaunchdNoSuchService; i++) {
+    for (int i = 0; i < n && isMissing(routine, st); i++) {
         st = launchdRoutine(routine, d[i].type, d[i].handle, make ? make() : msg, reply);
         *domain = d[i].name;
     }
