@@ -9,11 +9,13 @@ private func amfiDeveloperMode(arm: Bool) throws -> [String: Any] {
     return reply
 }
 
+/// `{enabled, armed, writable}`. amfid on iOS 16.0 leaves `writable` out of its
+/// reply, so only an explicit false says that the setting cannot be changed.
 public func developerModeStatus() throws -> [String: Any] {
     // Before iOS 16 there is no Developer Mode, so its features are always enabled.
     if ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16 { return ["enabled": true, "armed": false, "writable": false] }
     let reply = try amfiDeveloperMode(arm: false)
-    return ["enabled": reply["status"] as? Bool ?? false, "armed": reply["armed"] as? Bool ?? false, "writable": reply["writable"] as? Bool ?? false]
+    return ["enabled": reply["status"] as? Bool ?? false, "armed": reply["armed"] as? Bool ?? false, "writable": reply["writable"] as? Bool ?? true]
 }
 
 public func enableDeveloperMode() throws -> [String: Any] {
