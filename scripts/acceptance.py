@@ -334,6 +334,22 @@ def raw_touch_events(d):
     d.fail('hover 10 10', 'down 1.5 0.5 --normalized', 'down 99999 10', prefix=('screen', 'touch'))
     d.fail('[]', '[{"phase":"down","x":10}]', '[{"phase":"up","x":10,"y":10,"delay_ms":-1}]', prefix=('screen', 'touch-sequence', '--events'))
 
+@case('two_finger_touch', 'gestures', ['screen two-finger-touch'])
+def two_finger_touch(d):
+    touch = lambda phase, x1, x2, *a, **kw: d.cli('screen', 'two-finger-touch', phase, str(x1), '400', str(x2), '400', *a, **kw)
+    def body():
+        try:
+            down, screen = touch('down', 130, 170), d.cli('screen', 'info')
+            for finger, x in zip(down['fingers'], (130, 170)):
+                want = digitizer_point(screen, x, 400)
+                assert finger['x'] == x and abs(finger['digitizer_x'] - want[0]) < 1e-6 and abs(finger['digitizer_y'] - want[1]) < 1e-6, down
+            for step in range(10, 80, 10): touch('move', 130 - step, 170 + step)
+            touch('up', 60, 240); time.sleep(0.3); st = d.state()
+            assert st.get('pinches') == 1 and st['pinch_scale'] > 2 and 'long_presses' not in st, st
+        finally: touch('up', 60, 240, expected=None)
+    in_testhost(d, body)
+    d.fail('hover 10 10 20 20', 'down 0.5 0.5 1.5 0.5 --normalized', 'down 10 10 99999 10', prefix=('screen', 'two-finger-touch'))
+
 @case('unicode_input', 'input', ['input paste', 'input type', 'input key'], fixture='reset')
 def unicode_input(d):
     with focused(d):

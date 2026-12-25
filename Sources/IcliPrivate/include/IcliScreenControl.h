@@ -24,6 +24,9 @@ bool icli_springboard_started(void);
 /// be read back.
 char *icli_auto_lock_request_json(int32_t seconds);
 
+/// One hand event with two fingers at 0…1 digitizer coordinates; the phase is
+/// icli_hid_touch's: 0 down, 1 move, 3 up.
+bool icli_hid_touch2(int phase, double nx1, double ny1, double nx2, double ny2);
 #ifdef __cplusplus
 }
 #endif

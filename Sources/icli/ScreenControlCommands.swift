@@ -29,3 +29,24 @@ extension Device {
         }
     }
 }
+
+extension Screen {
+    struct TwoFingerTouch: ParsableCommand {
+        static let configuration = cfg(
+            "Send one raw digitizer event of two fingers: down, move or up.", commandName: "two-finger-touch",
+            discussion: "A pinch is a down, several moves and an up."
+        )
+        @OptionGroup var output: OutputOptions; @Argument(help: "down, move or up.") var phase: String
+        @Argument(help: "First finger.") var x1: Double
+        @Argument(help: "First finger.") var y1: Double
+        @Argument(help: "Second finger.") var x2: Double
+        @Argument(help: "Second finger.") var y2: Double
+        @Flag(help: "Coordinates are 0–1 in the fixed portrait digitizer space instead of UI points.") var normalized = false
+        func run() {
+            emit(output) {
+                guard let phase = TouchPhase(rawValue: phase) else { throw IcliError.failed("phase must be down, move or up") }
+                return try twoFingerTouch(phase, first: (x1, y1), second: (x2, y2), normalized: normalized)
+            }
+        }
+    }
+}
