@@ -574,6 +574,25 @@ def screenshot(d):
     assert native['width'] >= info['width'] and native['height'] >= info['height'] and abs(native['coordinate_scale'] - native['width'] / info['width']) < 0.01
     (ROOT / '.build/testhost.jpg').write_bytes(data)
 
+@case('display_reports', 'screen', ['device display modes', 'device display layout', 'device display metrics', 'device display capture', 'device display hardware', 'device input-devices'], fixture=True)
+def display_reports(d):
+    show, info = d.sub('device', 'display'), d.cli('screen', 'info')
+    modes = show('modes'); assert modes['count'] == len(modes['displays']) > 0 and any(row.get('name') and row.get('current_mode') for row in modes['displays']), modes
+    layout = show('layout')
+    if layout['missing_methods']: d.observations.append(f'This system lacks {layout["missing_methods"]}.')
+    main = chk(layout['monitors'][0], geometry_available=True); assert len(layout['monitors']) == 1 and layout['cadisplays'], layout
+    metrics = chk(show('metrics'), display_id=main['display_id'], bounds=main['bounds'], reference_bounds=main['reference_bounds'], point_scale=info['scale'])
+    size = lambda r: sorted((r['width'], r['height']))
+    assert size(metrics['reference_bounds']) == size(info), (metrics, info)
+    shot = show('capture', '--base64'); png = base64.b64decode(shot['data'])
+    assert 'path' not in shot and len(png) == shot['bytes'] and decode_png(png) == (shot['width'], shot['height']), {**shot, 'data': None}
+    native = d.cli('screen', 'shot', '--native-resolution'); d.defer(d.rm, native['path'], sudo=True); assert size(native) == size(shot), native
+    (ROOT / '.build/testhost-display.png').write_bytes(png)
+    path = tmp('display', '.png'); d.defer(d.rm, path, sudo=True); assert show('capture', '--output', path)['path'] == path and d.b64read(path).startswith(b'\x89PNG')
+    hardware, devices = show('hardware'), d.cli('device', 'input-devices')
+    assert hardware['count'] == len(hardware['displays']) > 0 and all(row['class'] for row in hardware['displays']), hardware
+    assert devices['count'] >= len(devices['devices']) > 0 and any(row['properties'] for row in devices['devices']), devices
+
 @case('raster_ocr_and_description', 'screen', ['screen ocr', 'screen describe'], fixture=True)
 def raster_ocr(d):
     res, desc = d.cli('screen', 'ocr', expected=None), d.cli('screen', 'describe')

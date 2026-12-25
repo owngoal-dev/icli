@@ -27,6 +27,22 @@ char *icli_auto_lock_request_json(int32_t seconds);
 /// One hand event with two fingers at 0…1 digitizer coordinates; the phase is
 /// icli_hid_touch's: 0 down, 1 move, 3 up.
 bool icli_hid_touch2(int phase, double nx1, double ny1, double nx2, double ny2);
+/// The HID event services with their identifying properties, at most 64 of them.
+char *icli_input_devices_json(void);
+
+/// CoreAnimation's displays with their current and available modes.
+char *icli_display_modes_json(void);
+/// FrontBoard's layout of the main display beside CoreAnimation's inventory.
+/// Needs the main run loop: a caller on another thread needs a process that
+/// runs it, and a caller on the main thread has it run here, up to 1.5 s.
+char *icli_display_layout_json(void);
+/// Renders the display FrontBoard shows as the main one into a PNG at its
+/// native pixels, and reports which display it was. Waits as
+/// icli_display_layout_json does, up to 15 s.
+char *icli_display_capture_json(const char *path);
+/// The display and GPU objects in the I/O Registry with their small properties.
+char *icli_display_hardware_json(void);
+
 #ifdef __cplusplus
 }
 #endif

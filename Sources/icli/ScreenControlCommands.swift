@@ -28,6 +28,41 @@ extension Device {
             }
         }
     }
+    struct Display: ParsableCommand {
+        static let configuration = cfg("What the system reports about its displays", subcommands: [
+            Modes.self, Layout.self, Metrics.self, Capture.self, Hardware.self
+        ])
+        struct Modes: ParsableCommand {
+            static let configuration = cfg("CoreAnimation's displays with their current and available modes")
+            @OptionGroup var output: OutputOptions; func run() { emitLocked(output) { try displayModes() } }
+        }
+        struct Layout: ParsableCommand {
+            static let configuration = cfg("FrontBoard's main display beside CoreAnimation's list of displays")
+            @OptionGroup var output: OutputOptions; func run() { emitLocked(output) { try displayLayout() } }
+        }
+        struct Metrics: ParsableCommand {
+            static let configuration = cfg("Size and scale of the main display, in points")
+            @OptionGroup var output: OutputOptions; func run() { emitLocked(output) { try displayMetrics() } }
+        }
+        struct Capture: ParsableCommand {
+            static let configuration = cfg(
+                "Capture the main display as a PNG at its native pixels, and name the display",
+                discussion: "The picture is in the panel's own orientation. 'icli screen shot' takes an upright JPEG."
+            )
+            @OptionGroup var output: OutputOptions
+            @Option(name: .customLong("output"), help: "Destination PNG path; defaults to a temporary file.") var path: String?
+            @Flag(help: "Include the PNG as Base64 in the result; keep a file only when --output is supplied.") var base64 = false
+            func run() { emitLocked(output) { try captureDisplay(path: path, base64: base64) } }
+        }
+        struct Hardware: ParsableCommand {
+            static let configuration = cfg("Display and GPU objects in the I/O Registry")
+            @OptionGroup var output: OutputOptions; func run() { emitLocked(output) { try displayHardware() } }
+        }
+    }
+    struct InputDevices: ParsableCommand {
+        static let configuration = cfg("Touch screen, buttons, keyboards and other HID event services", commandName: "input-devices")
+        @OptionGroup var output: OutputOptions; func run() { emitLocked(output) { try inputDevices() } }
+    }
 }
 
 extension Screen {

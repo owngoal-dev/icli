@@ -61,6 +61,7 @@ let package = Package(
                 .linkedFramework("UIKit"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("CoreGraphics"),
+                .linkedFramework("IOSurface"),
                 .linkedFramework("Security"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("CoreFoundation"),
