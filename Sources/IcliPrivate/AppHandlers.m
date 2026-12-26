@@ -58,3 +58,20 @@ bool icli_open_url_in_app(const char *url, const char *bundle_id, char **reason)
     *reason = icli_strdup_ns(why);
     return false;
 }
+
+int32_t icli_frontboard_app_pid(const char *bundle_id) {
+    @autoreleasepool {
+        NSString *bid = icli_str(bundle_id);
+        if (!bid.length) return -1;
+        @try {
+            id service = icli_fbs_service();
+            SEL sel = NSSelectorFromString(@"pidForApplication:");
+            if (![service respondsToSelector:sel]) return -1;
+            int32_t pid = ((int32_t (*)(id, SEL, id))objc_msgSend)(service, sel, bid);
+            return pid > 0 ? pid : -1;
+        } @catch (NSException *ignored) {
+            (void)ignored;
+            return -1;
+        }
+    }
+}

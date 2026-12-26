@@ -156,7 +156,7 @@ char *icli_display_modes_json(void) {
                        @"missing_methods": [self.missing.allObjects sortedArrayUsingSelector:@selector(compare:)]} reason:nil];
         return;
     }
-    if (self.cancelled || uptime() - self.started >= 5) { [self finish:nil reason:@"FrontBoard reported no display layout"]; return; }
+    if (self.cancelled || uptime() - self.started >= 20) { [self finish:nil reason:@"FrontBoard reported no display layout"]; return; }
     // FrontBoard delivers the first layout through this run loop, so yield to it. A timer also
     // fires where the caller is a block of the main queue, which runs no other block meanwhile.
     NSTimer *timer = [NSTimer timerWithTimeInterval:0.05 repeats:NO block:^(NSTimer *fired) { [self sample]; }];
@@ -219,7 +219,7 @@ char *icli_display_modes_json(void) {
 NSDictionary *icli_display_layout(NSString **reason) {
     static dispatch_semaphore_t slot; static dispatch_once_t once;
     dispatch_once(&once, ^{ slot = dispatch_semaphore_create(1); });
-    if (!icli_wait_running_main(slot, 6)) { *reason = @"another display layout request is still running"; return nil; }
+    if (!icli_wait_running_main(slot, 25)) { *reason = @"another display layout request is still running"; return nil; }
     IcliLayoutObservation *observation = [IcliLayoutObservation new];
     observation.done = dispatch_semaphore_create(0);
     observation.slot = slot;
@@ -229,7 +229,7 @@ NSDictionary *icli_display_layout(NSString **reason) {
         if (mode) { CFRelease(mode); [observation start]; }
         else if ([observation begin]) [observation finish:nil reason:@"reading the display layout needs a process that runs its main run loop"];
     } });
-    if (!icli_wait_running_main(observation.done, 6)) {
+    if (!icli_wait_running_main(observation.done, 22)) {
         if ([observation cancel]) dispatch_semaphore_signal(slot);
         *reason = @"the main run loop did not answer the display layout request in time";
         return nil;

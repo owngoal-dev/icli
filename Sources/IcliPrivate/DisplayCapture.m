@@ -113,7 +113,7 @@ char *icli_display_capture_json(const char *path) {
         }
         dispatch_semaphore_signal(slot); dispatch_semaphore_signal(done);
     });
-    if (!icli_wait_running_main(done, 15)) return icli_err_json(@"the render server did not answer within 15 seconds");
+    if (!icli_wait_running_main(done, 45)) return icli_err_json(@"the render server did not answer within 45 seconds");
     if (!png) return icli_err_json(reason);
     NSError *error = nil;
     if (![png writeToFile:file options:NSDataWritingAtomic error:&error]) return icli_err_json(error.localizedDescription);
