@@ -8,6 +8,8 @@ python3 scripts/check-repo-invariants.py
 ./scripts/test-system-settings.sh
 ./scripts/test-static-host-names.sh
 ./scripts/test-service-ending.sh
+./scripts/test-process-list.sh
+./scripts/test-jetsam-snapshot.sh
 ./packaging/build-deb.sh rootless
 ./packaging/build-deb.sh roothide
 ./packaging/build-deb.sh tvos

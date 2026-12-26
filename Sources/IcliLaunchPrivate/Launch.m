@@ -6,7 +6,6 @@
 #import <objc/message.h>
 #import <stdlib.h>
 #import <string.h>
-#import <sys/sysctl.h>
 
 #define MSG(ret, ...) ((ret (*)(__VA_ARGS__))objc_msgSend)
 
@@ -156,25 +155,23 @@ static NSString *runningBoardFocal(NSMutableDictionary *why, bool *shellRunning)
     if (shellRunning) *shellRunning = false;
     runningBoardInit();
     if (![idCls respondsToSelector:idSel] || ![handleCls respondsToSelector:handleSel]) { why[@"reason"] = @"runningboard_unavailable"; return nil; }
-    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL};
-    size_t len = 0;
-    struct kinfo_proc *procs = NULL;
-    if (sysctl(mib, 3, NULL, &len, NULL, 0) != 0 || !(procs = calloc(1, len += 64 * sizeof(*procs))) ||
-        sysctl(mib, 3, procs, &len, NULL, 0) != 0) {
-        free(procs); why[@"reason"] = @"process_list_failed"; return nil;
+    pid_t *pids = NULL;
+    size_t count = 0;
+    if (icli_list_pids(&pids, &count) != 0) {
+        why[@"reason"] = @"process_list_failed"; return nil;
     }
     long candidates = 0, handles = 0, states = 0, pathlessCount = 0;
     NSString *handleErr = nil;
     NSMutableSet *focalIDs = [NSMutableSet set], *fgFocalIDs = [NSMutableSet set],
                  *hiddenFocal = [NSMutableSet set], *hostedFocal = [NSMutableSet set], *focalRole = [NSMutableSet set];
     bool tellsHosted = false;
-    for (size_t i = 0; i < len / sizeof(*procs); i++) {
-        pid_t pid = procs[i].kp_proc.p_pid;
+    for (size_t i = 0; i < count; i++) {
+        pid_t pid = pids[i];
         if (pid <= 0) continue;
         char path[4096] = {0};
         bool pathless = proc_pidpath(pid, path, sizeof(path)) <= 0; // Replaced-in-place app has no path.
 #if !TARGET_OS_TV
-        if (shellRunning && !pathless && procs[i].kp_proc.p_stat != SZOMB && strcmp(path, kShellPath) == 0) *shellRunning = true;
+        if (shellRunning && !pathless && strcmp(path, kShellPath) == 0 && icli_process_is_live(pid)) *shellRunning = true;
 #endif
         char *app = pathless ? NULL : strstr(path, ".app/");
         if (!pathless && (!app || strchr(app + 5, '/') || strstr(path, "WidgetRenderer"))) continue;
@@ -209,7 +206,7 @@ static NSString *runningBoardFocal(NSMutableDictionary *why, bool *shellRunning)
             else if (focal) { [focalIDs addObject:bid]; if (fgFocal) [fgFocalIDs addObject:bid]; }
         } @catch (NSException *) {} }
     }
-    free(procs);
+    free(pids);
     NSUInteger hiddenInFront = 0;
 #if TARGET_OS_TV
     [hiddenFocal unionSet:hostedFocal];
