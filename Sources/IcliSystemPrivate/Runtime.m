@@ -28,6 +28,8 @@ bool icli_process_is_live(pid_t pid) {
 static os_unfair_lock bootstrapLock = OS_UNFAIR_LOCK_INIT;
 static NSString *bootstrapPrefix, *rootfsPrefix, *bootstrapSource;
 static char *(*convertJB)(const char *, char *), *(*convertRoot)(const char *, char *);
+static const char *const roothideParent = "/private/var/containers/Bundle/Application";
+static struct timespec roothideParentSeen;
 
 static void setRootLocked(NSString *jb, NSString *rootfs, NSString *src) {
     while (jb.length > 1 && [jb hasSuffix:@"/"]) jb = [jb substringToIndex:jb.length - 1];
@@ -75,8 +77,9 @@ static void resolveBootstrapLocked(void) {
         dlclose(hook);
         if (bootstrapPrefix) return;
     }
+    roothideParentSeen = icli_folder_changed(roothideParent);
     if (access("/var/jb", F_OK) != 0) {
-        char *root = icli_roothide_root_in("/private/var/containers/Bundle/Application");
+        char *root = icli_roothide_root_in(roothideParent);
         if (root) { setRootLocked(@(root), @"/rootfs", @"filesystem .jbroot"); free(root); return; }
     }
     setRootLocked(access("/var/jb", F_OK) == 0 ? @"/var/jb" : @"/", @"/", @"filesystem fallback");
@@ -89,11 +92,24 @@ static NSString *bootstrapLayoutLocked(void) {
     return statfs("/", &mnt) == 0 && !(mnt.f_flags & MNT_RDONLY) ? @"rootful" : nil;
 }
 
+// The disk had no bootstrap, which counts as rootful on a writable /, and since then /var/jb came or the folder of RootHide's root changed.
+static BOOL isOvertakenLocked(void) {
+    if (![bootstrapPrefix isEqual:@"/"] || ![bootstrapSource isEqual:@"filesystem fallback"]) return NO;
+    struct timespec now = icli_folder_changed(roothideParent);
+    return access("/var/jb", F_OK) == 0 || now.tv_sec != roothideParentSeen.tv_sec || now.tv_nsec != roothideParentSeen.tv_nsec;
+}
+
+bool icli_bootstrap_is_overtaken(void) {
+    os_unfair_lock_lock(&bootstrapLock);
+    BOOL isOvertaken = isOvertakenLocked();
+    os_unfair_lock_unlock(&bootstrapLock);
+    return isOvertaken;
+}
+
 char *icli_bootstrap_json(void) {
     os_unfair_lock_lock(&bootstrapLock);
-    // Re-probe if the prior lookup found none, the directory disappeared, or /var/jb came later than a look at a writable /.
-    BOOL isOvertaken = [bootstrapPrefix isEqual:@"/"] && [bootstrapSource isEqual:@"filesystem fallback"] && access("/var/jb", F_OK) == 0;
-    if (bootstrapPrefix && (isOvertaken || !bootstrapLayoutLocked() || access(bootstrapPrefix.fileSystemRepresentation, F_OK) != 0)) {
+    // Re-probe if the prior lookup found none, the directory disappeared, or one may have come since.
+    if (bootstrapPrefix && (isOvertakenLocked() || !bootstrapLayoutLocked() || access(bootstrapPrefix.fileSystemRepresentation, F_OK) != 0)) {
         setRootLocked(nil, nil, nil);
         convertJB = convertRoot = NULL;
     }

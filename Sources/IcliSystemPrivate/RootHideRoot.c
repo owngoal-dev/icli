@@ -35,3 +35,9 @@ char *icli_roothide_root_in(const char *parent) {
     if (count != 1) { free(found); return NULL; }
     return found;
 }
+
+// When something last came to or left the folder; zero if there is no such folder.
+struct timespec icli_folder_changed(const char *path) {
+    struct stat st;
+    return path && stat(path, &st) == 0 ? st.st_mtimespec : (struct timespec){0};
+}

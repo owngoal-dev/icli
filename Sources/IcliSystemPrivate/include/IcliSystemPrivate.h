@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <time.h>
 
 // The read-only half of the private bridge: bootstrap paths, processes, boot
 // facts, launchd's bootstrap pipe, LaunchServices registrations and jetsam.
@@ -16,10 +17,12 @@ extern "C" {
 void icli_string_free(char *s);
 
 char *icli_bootstrap_json(void);
+bool icli_bootstrap_is_overtaken(void);
 char *icli_jbroot_path(const char *path);
 char *icli_rootfs_path(const char *path);
 bool icli_roothide_root_name(const char *name);
 char *icli_roothide_root_in(const char *parent);
+struct timespec icli_folder_changed(const char *path);
 int icli_list_pids(pid_t **pids_out, size_t *count_out);
 bool icli_process_is_live(pid_t pid);
 char *icli_processes_json(void);
