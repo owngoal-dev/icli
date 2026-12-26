@@ -14,18 +14,20 @@ public struct JailbreakRoot: Equatable {
     }
     private static let cache = Cache()
 
-    // Re-probe at most once per second if no bootstrap was found or jbroot disappeared.
+    // Re-probe at most once per second if no bootstrap was found, jbroot disappeared, or /var/jb came later than a look at a writable /.
     public static var current: JailbreakRoot {
         cache.lock.lock()
         defer { cache.lock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
-        if let r = cache.root, (r.layout != nil && access(r.jbroot, F_OK) == 0) || now - cache.checked < 1 { return r }
+        if let r = cache.root, (r.layout != nil && access(r.jbroot, F_OK) == 0 && !r.isOvertaken) || now - cache.checked < 1 { return r }
         let info = (try? sysJSON(icli_bootstrap_json(), "bootstrap")) ?? [:]
         let root = JailbreakRoot(layout: (info["layout"] as? String).flatMap(Layout.init(rawValue:)),
                                  jbroot: info["jbroot"] as? String ?? "/", source: info["source"] as? String ?? "unavailable")
         (cache.root, cache.checked) = (root, now)
         return root
     }
+
+    private var isOvertaken: Bool { jbroot == "/" && source == "filesystem fallback" && access("/var/jb", F_OK) == 0 }
 
     public func jbrootPath(_ path: String) -> String { takeCString(icli_jbroot_path(path)) ?? path }
     public func rootfsPath(_ path: String) -> String { takeCString(icli_rootfs_path(path)) ?? path }

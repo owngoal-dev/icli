@@ -91,8 +91,9 @@ static NSString *bootstrapLayoutLocked(void) {
 
 char *icli_bootstrap_json(void) {
     os_unfair_lock_lock(&bootstrapLock);
-    // Re-probe if the prior lookup found none or the directory disappeared.
-    if (bootstrapPrefix && (!bootstrapLayoutLocked() || access(bootstrapPrefix.fileSystemRepresentation, F_OK) != 0)) {
+    // Re-probe if the prior lookup found none, the directory disappeared, or /var/jb came later than a look at a writable /.
+    BOOL isOvertaken = [bootstrapPrefix isEqual:@"/"] && [bootstrapSource isEqual:@"filesystem fallback"] && access("/var/jb", F_OK) == 0;
+    if (bootstrapPrefix && (isOvertaken || !bootstrapLayoutLocked() || access(bootstrapPrefix.fileSystemRepresentation, F_OK) != 0)) {
         setRootLocked(nil, nil, nil);
         convertJB = convertRoot = NULL;
     }
