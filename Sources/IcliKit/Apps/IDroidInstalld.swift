@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-// On iDroid, idroid-installd mirrors rootless /var/jb/Applications bundles into /var/containers and syncs when its FIFO is written.
+// On iDroid, idroid-installd mirrors the Applications bundles of a rootless or RootHide bootstrap into /var/containers and syncs when its FIFO is written.
 enum IDroidInstalld {
     static let wakeFIFO = "/private/var/mobile/Media/iDroidInbox/.wake"
 
