@@ -89,8 +89,14 @@ public func killApp(_ bundleID: String, force: Bool) throws -> [String: Any] {
     try signalApp(pids, SIGTERM)
     var remaining = try runningAppPIDs(app, within: 5)
     let escalated = !remaining.isEmpty
-    if escalated { try signalApp(remaining, SIGKILL); remaining = try runningAppPIDs(app, within: 2) } // escalate past SIGTERM
+    var killedPIDs = pids
+    if escalated {
+        killedPIDs += remaining
+        try signalApp(remaining, SIGKILL)
+        remaining = try runningAppPIDs(app, within: 2)
+    } // escalate past SIGTERM
     try ensure(remaining.isEmpty, "app is still running: \(bundleID)")
+    AppTermination.waitForFrontBoardExit(killedPIDs: killedPIDs) { icli_frontboard_app_pid(bundleID) }
     return ["killed": bundleID, "pids": pids, "already_stopped": false, "sigkill": escalated]
 }
 private func signalApp(_ pids: [Int], _ signal: Int32) throws {

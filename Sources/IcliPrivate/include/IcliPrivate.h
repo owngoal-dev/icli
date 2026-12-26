@@ -84,6 +84,9 @@ int icli_pointer_scroll(int phase, double dx, double dy);
 bool icli_open_url(const char *url);
 /// False when the app did not open it; `*reason` then says why, or is NULL. Free it.
 bool icli_open_url_in_app(const char *url, const char *bundle_id, char **reason);
+/// The PID FrontBoard currently associates with `bundle_id`, or -1 when
+/// FrontBoard is unavailable or no longer tracks the application.
+int32_t icli_frontboard_app_pid(const char *bundle_id);
 /// Live application processes reported by RunningBoard, as a JSON object.
 char *icli_runningboard_apps_json(void);
 bool icli_uninstall_app(const char *bundle_id);
