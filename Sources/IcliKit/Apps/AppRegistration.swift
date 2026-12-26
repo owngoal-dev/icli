@@ -175,8 +175,11 @@ func registerPlan(_ plan: RegistrationPlan, created: inout [CreatedContainer]) t
 
 private let containersPrefix = "/var/containers/Bundle/Application/"
 
+// The bootstraps whose Applications idroid-installd mirrors: a rootful one shares /Applications with Apple's apps.
+private var idroidMirrorsBootstrap: Bool { [.rootless, .roothide].contains(JailbreakRoot.current.layout) }
+
 func isBootstrapApplicationsApp(_ path: String) -> Bool {
-    guard JailbreakRoot.current.layout == .rootless else { return false }
+    guard idroidMirrorsBootstrap else { return false }
     let appsDir = normalizedAppPath(JailbreakRoot.current.jbrootPath("/Applications"))
     let loc = normalizedAppPath(path), prefix = appsDir + "/"
     return appsDir != "/Applications" && loc.hasPrefix(prefix) && !loc.dropFirst(prefix.count).contains("/")
@@ -235,7 +238,7 @@ private func ownedRegistrationPlan(_ path: String, apps: RegisteredApps) throws 
 public func registerApp(_ path: String) throws -> [String: Any] {
     try ensure(FileManager.default.fileExists(atPath: path + "/Info.plist"), "not an app bundle: \(path)")
     let apps = try RegisteredApps()
-    // On iDroid, idroid-installd mirrors rootless /var/jb/Applications bundles into /var/containers; wake it instead of fighting it.
+    // On iDroid, idroid-installd mirrors the bootstrap's Applications bundles into /var/containers; wake it instead of fighting it.
     if IDroidInstalld.isPresent(), isBootstrapApplicationsApp(path) {
         guard let info = bundleInfoPlist(path), let bundleID = nonEmptyString(info["CFBundleIdentifier"]) else {
             throw IcliError.failed("not an app bundle: \(path)")
@@ -268,7 +271,7 @@ public func refreshApps(directory: String?) throws -> [String: Any] {
         installed[id] = path
     }
     let before = try RegisteredApps()
-    if IDroidInstalld.isPresent(), JailbreakRoot.current.layout == .rootless,
+    if IDroidInstalld.isPresent(), idroidMirrorsBootstrap,
        root == normalizedAppPath(JailbreakRoot.current.jbrootPath("/Applications"))
     {
         var delegated: [String] = [], skipped: [String] = []
