@@ -5,7 +5,7 @@
 enum { IcliDisplayLimit = 16 };
 
 /// The main display's layout, or nil and why not.
-NSDictionary *icli_display_layout(NSString **reason);
+NSDictionary *icli_display_layout(NSTimeInterval seconds, NSString **reason);
 
 /// Waits for work that needs the main queue, which only the run loop drains
 /// when the caller is itself on the main thread.
