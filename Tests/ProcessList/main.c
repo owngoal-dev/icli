@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 #include <sys/proc_info.h>
 #include <unistd.h>
 
@@ -11,6 +12,7 @@
 _Static_assert(ICLI_PROC_ALL_PIDS == PROC_ALL_PIDS, "PROC_ALL_PIDS mismatch");
 _Static_assert(ICLI_PROC_PIDTBSDINFO == PROC_PIDTBSDINFO, "PROC_PIDTBSDINFO mismatch");
 _Static_assert(ICLI_PROC_PIDT_SHORTBSDINFO == PROC_PIDT_SHORTBSDINFO, "PROC_PIDT_SHORTBSDINFO mismatch");
+_Static_assert(ICLI_PROC_NAME_MAX == MAXCOMLEN, "MAXCOMLEN mismatch");
 
 _Static_assert(sizeof(struct icli_proc_bsdinfo) == sizeof(struct proc_bsdinfo), "proc_bsdinfo size mismatch");
 _Static_assert(offsetof(struct icli_proc_bsdinfo, pbi_status) == offsetof(struct proc_bsdinfo, pbi_status), "pbi_status offset");
@@ -114,15 +116,30 @@ int main(void) {
     }
     free(pids);
 
-    // 4. Name selection: prefer 31-char pbi_name over 15-char pbi_comm; fall back when pbi_name is empty.
+    // 4. Name selection: match kinfo_proc.p_comm's 16-byte width using pbi_name,
+    // preserving the 16th character that pbi_comm drops and falling back to pbi_comm only when empty.
     struct icli_proc_bsdinfo named = {0};
+    memcpy(named.pbi_comm, "sixteencharname", 16);
+    memcpy(named.pbi_name, "sixteencharnameX", 17);
+    const char *chosen = icli_proc_bsdinfo_name(&named, &nameLen);
+    expect(nameLen == 16 && memcmp(chosen, "sixteencharnameX", 16) == 0, "preserves exact 16-character pbi_name");
+
+    memset(&named, 0, sizeof(named));
     memcpy(named.pbi_comm, "com.apple.datam", 16);
     memcpy(named.pbi_name, "com.apple.datamigrator", 23);
-    const char *chosen = icli_proc_bsdinfo_name(&named, &nameLen);
-    expect(strcmp(chosen, "com.apple.datamigrator") == 0 && nameLen == sizeof(named.pbi_name), "prefers untruncated pbi_name");
-    named.pbi_name[0] = '\0';
     chosen = icli_proc_bsdinfo_name(&named, &nameLen);
-    expect(strcmp(chosen, "com.apple.datam") == 0 && nameLen == sizeof(named.pbi_comm), "falls back to pbi_comm when pbi_name is empty");
+    expect(nameLen == 16 && memcmp(chosen, "com.apple.datami", 16) == 0, "caps longer pbi_name at 16 characters");
+
+    memset(&named, 0, sizeof(named));
+    memcpy(named.pbi_comm, "SpringBoard", 12);
+    memcpy(named.pbi_name, "SpringBoard", 12);
+    chosen = icli_proc_bsdinfo_name(&named, &nameLen);
+    expect(nameLen == 11 && memcmp(chosen, "SpringBoard", 11) == 0, "keeps shorter pbi_name length intact");
+
+    named.pbi_name[0] = '\0';
+    memcpy(named.pbi_comm, "com.apple.datam", 16);
+    chosen = icli_proc_bsdinfo_name(&named, &nameLen);
+    expect(nameLen == 15 && memcmp(chosen, "com.apple.datam", 15) == 0, "falls back to pbi_comm when pbi_name is empty");
 
     // 5. Zombie / vanished process detection.
     mockInfoRet = (int)sizeof(struct icli_proc_bsdshortinfo);

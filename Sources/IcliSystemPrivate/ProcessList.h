@@ -16,6 +16,7 @@
 #define ICLI_PROC_ALL_PIDS 1
 #define ICLI_PROC_PIDTBSDINFO 3
 #define ICLI_PROC_PIDT_SHORTBSDINFO 13
+#define ICLI_PROC_NAME_MAX 16
 
 // Matches XNU's struct proc_bsdinfo (136 bytes on 64-bit Darwin).
 struct icli_proc_bsdinfo {
@@ -105,15 +106,14 @@ static inline int icli_list_pids_with(icli_proc_listpids_fn list_fn, pid_t **pid
     return ENOMEM;
 }
 
-// Prefer pbi_name (up to 31 characters) over pbi_comm (15 characters); fall
-// back to pbi_comm when the kernel left pbi_name empty.
+// Preserve kinfo_proc.kp_proc.p_comm's 16-byte width (MAXCOMLEN): read up to
+// 16 bytes from pbi_name (pbi_comm is NUL-terminated at 15 bytes), falling back
+// to pbi_comm only when pbi_name is empty.
 static inline const char *icli_proc_bsdinfo_name(const struct icli_proc_bsdinfo *info, size_t *length_out) {
-    if (info->pbi_name[0] != '\0') {
-        if (length_out) *length_out = sizeof(info->pbi_name);
-        return info->pbi_name;
-    }
-    if (length_out) *length_out = sizeof(info->pbi_comm);
-    return info->pbi_comm;
+    const char *src = info->pbi_name[0] != '\0' ? info->pbi_name : info->pbi_comm;
+    size_t limit = info->pbi_name[0] != '\0' ? ICLI_PROC_NAME_MAX : sizeof(info->pbi_comm);
+    if (length_out) *length_out = strnlen(src, limit);
+    return src;
 }
 
 static inline bool icli_process_is_live_with(icli_proc_pidinfo_fn info_fn, pid_t pid) {
