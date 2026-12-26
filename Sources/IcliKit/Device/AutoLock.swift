@@ -42,7 +42,7 @@ public func setAutoLock(seconds: Int) throws -> [String: Any] {
     try ensure((0 ... never).contains(seconds), "Auto-Lock must be 0 (never) to \(never) seconds")
     let target = seconds == 0 ? never : seconds
     if let error = deviceJSONObject(icli_auto_lock_request_json(Int32(target)))?["error"] as? String { throw IcliError.unavailable(error) }
-    try requireDeviceAvailable(pollDeviceCondition(timeout: 3, interval: 0.1) { autoLockSeconds() == target },
+    try requireDeviceAvailable(pollDeviceCondition(timeout: 10, interval: 0.1) { autoLockSeconds() == target },
                                "profiled did not apply the Auto-Lock change")
     return try matchLockScreenToAutoLock()
     #endif

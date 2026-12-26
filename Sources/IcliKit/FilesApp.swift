@@ -8,14 +8,7 @@ public func filesAppStorage() throws -> String {
     #if os(tvOS)
     throw IcliError.unavailable("tvOS has no Files app.")
     #else
-    let groups = "/var/mobile/Containers/Shared/AppGroup"
-    for name in (try? FileManager.default.contentsOfDirectory(atPath: groups)) ?? [] {
-        let metadata = NSDictionary(contentsOfFile: "\(groups)/\(name)/.com.apple.mobile_container_manager.metadata.plist")
-        if metadata?["MCMMetadataIdentifier"] as? String == "group.com.apple.FileProvider.LocalStorage" {
-            return "\(groups)/\(name)/File Provider Storage"
-        }
-    }
-    throw IcliError.unavailable("the Files app has no storage on this device yet; open Files once and try again")
+    return try FilesAppStorage.locate()
     #endif
 }
 

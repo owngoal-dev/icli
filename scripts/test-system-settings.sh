@@ -20,6 +20,6 @@ certificate root '/CN=Test Root'
 certificate other "/CN=Line$(printf '\033')Break"
 openssl x509 -in "$work/root.pem" -outform DER | shasum -a 256 | cut -d ' ' -f 1 > "$work/root.sha256"
 xcrun swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$work/modules" \
-  Tests/SystemSettings/main.swift Sources/IcliKit/Device/NetworkConfiguration.swift Sources/IcliKit/Device/StaticHostNames.swift \
+  Tests/SystemSettings/main.swift Sources/IcliKit/FilesAppStorage.swift Sources/IcliKit/Device/NetworkConfiguration.swift Sources/IcliKit/Device/StaticHostNames.swift \
   Sources/IcliKit/Host/SnapshotPolicy.swift Sources/IcliKit/Host/TrustedRoots.swift -o "$work/system-settings-tests"
 "$work/system-settings-tests" "$work"

@@ -239,8 +239,59 @@ func trustedRootStore() throws {
     for text in ["", "zz", String(wanted.dropLast()), wanted + "0", wanted + "\n"] { try refused("64 hex digits") { try TrustStore.remove(sha256: text, FakeTrustd().api) } }
 }
 
+// MARK: Files app storage
+
+func filesAppStorageLookup() throws {
+    let fm = FileManager.default
+    let root = work + "/files-app-storage"
+    try fm.createDirectory(atPath: root, withIntermediateDirectories: true)
+
+    // Missing root directory and empty root directory both report no Files app storage.
+    try refused("no storage on this device yet") { _ = try FilesAppStorage.locate(in: root + "/missing") }
+    let empty = root + "/empty"
+    try fm.createDirectory(atPath: empty, withIntermediateDirectories: true)
+    try refused("no storage on this device yet") { _ = try FilesAppStorage.locate(in: empty) }
+
+    // A stray regular file inside AppGroup (ENOTDIR) and unrelated containers do not break lookup.
+    let unrelated = empty + "/UUID-OTHER"
+    try fm.createDirectory(atPath: unrelated, withIntermediateDirectories: true)
+    try Data("stray".utf8).write(to: URL(fileURLWithPath: empty + "/.DS_Store"))
+    let otherPlist = try PropertyListSerialization.data(
+        fromPropertyList: ["MCMMetadataIdentifier": "group.com.example.other"], format: .binary, options: 0,
+    )
+    try otherPlist.write(to: URL(fileURLWithPath: unrelated + "/" + FilesAppStorage.metadataFilename))
+    try refused("no storage on this device yet") { _ = try FilesAppStorage.locate(in: empty) }
+
+    // Unreadable metadata reports a permission error instead of claiming Files has no storage.
+    if geteuid() != 0 {
+        let denied = root + "/denied"
+        let container = denied + "/UUID-DENIED"
+        try fm.createDirectory(atPath: container, withIntermediateDirectories: true)
+        let meta = container + "/" + FilesAppStorage.metadataFilename
+        try otherPlist.write(to: URL(fileURLWithPath: meta))
+        try check(chmod(meta, 0) == 0, "chmod 000 metadata plist")
+        defer { _ = chmod(meta, 0o644) }
+        try refused("MobileContainerManager") { _ = try FilesAppStorage.locate(in: denied) }
+
+        let unreadableDir = root + "/denied-dir"
+        try fm.createDirectory(atPath: unreadableDir, withIntermediateDirectories: true)
+        try check(chmod(unreadableDir, 0) == 0, "chmod 000 groups dir")
+        defer { _ = chmod(unreadableDir, 0o755) }
+        try refused("MobileContainerManager") { _ = try FilesAppStorage.locate(in: unreadableDir) }
+    }
+
+    // Valid LocalStorage container resolves to its File Provider Storage path.
+    let target = empty + "/UUID-FILES"
+    try fm.createDirectory(atPath: target, withIntermediateDirectories: true)
+    let filesPlist = try PropertyListSerialization.data(
+        fromPropertyList: ["MCMMetadataIdentifier": FilesAppStorage.localStorageIdentifier], format: .binary, options: 0,
+    )
+    try filesPlist.write(to: URL(fileURLWithPath: target + "/" + FilesAppStorage.metadataFilename))
+    try check(FilesAppStorage.locate(in: empty) == target + "/" + FilesAppStorage.storageSubpath, "matched LocalStorage container")
+}
+
 do {
-    for (name, test) in [("IPv4 settings", ipv4Settings), ("host name", hostName), ("static names", staticNames), ("snapshot policy", snapshots), ("trusted roots", trustedRootStore)] {
+    for (name, test) in [("IPv4 settings", ipv4Settings), ("host name", hostName), ("static names", staticNames), ("snapshot policy", snapshots), ("trusted roots", trustedRootStore), ("Files app storage", filesAppStorageLookup)] {
         do { try test() } catch { throw Fail(description: "\(name): \((error as? IcliError)?.message ?? "\(error)")") }
         print("\(name): all checks passed")
     }

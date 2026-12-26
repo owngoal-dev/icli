@@ -39,10 +39,10 @@ public func setLowPowerMode(_ enabled: Bool) throws -> [String: Any] {
     switch icli_low_power_mode_set(enabled) {
     case 0: break
     case -1: throw IcliError.unavailable("powerd's Low Power Mode setter is unavailable on this device.")
-    case -2: throw IcliError.unavailable("powerd did not answer the Low Power Mode request within 3 seconds.")
+    case -2: throw IcliError.unavailable("powerd did not answer the Low Power Mode request within 8 seconds.")
     default: throw IcliError.unavailable("powerd refused the Low Power Mode change. The process needs the com.apple.powerd.lowpowermode.allow entitlement.")
     }
-    try requireDeviceAvailable(pollDeviceCondition(timeout: 2) {
+    try requireDeviceAvailable(pollDeviceCondition(timeout: 5) {
         ProcessInfo.processInfo.isLowPowerModeEnabled == enabled && icli_low_power_mode_get() == (enabled ? 1 : 0)
     }, "The device did not apply the Low Power Mode change.")
     return ["enabled": enabled, "changed": before != enabled, "method": "powerd"]

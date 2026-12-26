@@ -57,7 +57,7 @@ int icli_low_power_mode_set(bool enabled) {
         __block BOOL accepted = NO;
         void (^cb)(BOOL, NSError *) = ^(BOOL applied, NSError *err) { accepted = applied && !err; dispatch_semaphore_signal(done); };
         ((void (*)(id, SEL, long, NSString *, id))objc_msgSend)(svc, asyncSet, enabled ? 1 : 0, @"ControlCenter", cb);
-        return !waitSem(done, 3) ? -2 : accepted ? 0 : -3;
+        return !waitSem(done, 8) ? -2 : accepted ? 0 : -3;
     }
     // The synchronous selector can hang indefinitely on iOS 26.
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26) return -1;

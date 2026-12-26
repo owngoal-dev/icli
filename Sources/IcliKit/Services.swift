@@ -90,7 +90,7 @@ private func waitForUnload(_ targets: [(path: String, label: String)], unknown: 
         } == true
     }
     func signal(_ row: [String: Any], _ number: Int32) {
-        if let pid = row["pid"] as? Int, pid > 0, pid != Int(getpid()) { _ = Darwin.kill(pid_t(pid), number) }
+        if let target = ServiceEnding.signalTarget(row["pid"]) { _ = Darwin.kill(target, number) }
     }
     if try remaining().isEmpty || pollUnloaded(timeout: 2) { return rows }
     var limit: TimeInterval = 0
@@ -183,8 +183,9 @@ public func signalService(_ label: String, signal: String) throws -> [String: An
     if result["launchd_status"] as? Int == refused {
         // From iOS 17 on launchd passes on no signal to the system's own services, not even root's; the kernel does.
         guard let pid = try serviceStatus(label)["pid"] as? Int, pid > 0 else { throw IcliError.failed("\(label) is not running") }
-        try ensure(Darwin.kill(pid_t(pid), number) == 0, "cannot signal \(label): \(errnoMessage())")
-        result.merge(["pid": pid, "unchanged": false, "method": "kill", "message": "launchd does not signal this service; icli signalled its process"]) { $1 }
+        guard let target = ServiceEnding.signalTarget(pid) else { throw IcliError.failed("cannot signal \(label): pid \(pid) cannot be signalled") }
+        try ensure(Darwin.kill(target, number) == 0, "cannot signal \(label): \(errnoMessage())")
+        result.merge(["pid": Int(target), "unchanged": false, "method": "kill", "message": "launchd does not signal this service; icli signalled its process"]) { $1 }
     }
     result["signal"] = number; return result
 }

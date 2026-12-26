@@ -11,6 +11,7 @@ Synced with [Resources/icli.entitlements](../Resources/icli.entitlements) by `sc
 | `com.apple.private.security.container-required` | `false` |
 | `com.apple.private.security.storage.AppBundles` | `true` |
 | `com.apple.private.security.storage.AppDataContainers` | `true` |
+| `com.apple.private.security.storage.MobileContainerManager` | `true` |
 | `com.apple.private.skip-library-validation` | `true` |
 | `com.apple.private.hid.client.event-dispatch` | `true` |
 | `com.apple.private.hid.client.event-monitor` | `true` |
