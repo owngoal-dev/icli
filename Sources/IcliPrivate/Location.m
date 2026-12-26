@@ -84,6 +84,8 @@ char *icli_location_read_json(double timeout, bool match, double latitude, doubl
     CLLocation *loc = reader.latest ?: mgr.location;
     if (reader.error.code == kCLErrorDenied) return icli_err_json(@"locationd denied access to the location");
     if (!loc) return icli_err_json([NSString stringWithFormat:@"no location within %g s", timeout]);
+    // The wait can time out with a fresh fix from the previous simulation.
+    if (match && !satisfied(loc)) return icli_err_json(@"locationd did not apply the simulated location");
     NSISO8601DateFormatter *fmt = [NSISO8601DateFormatter new];
     fmt.formatOptions |= NSISO8601DateFormatWithFractionalSeconds;
     return icli_json(@{
