@@ -211,7 +211,9 @@ public struct ElementSelector {
         self.text = text; self.identifier = identifier; self.role = role; self.match = match; self.index = index
     }
 
-    func matches(_ element: [String: Any]) -> Bool {
+    /// Tests one accessibility element without querying the screen.
+    /// Apply `index` to the filtered collection of matches.
+    public func matches(_ element: [String: Any]) -> Bool {
         if let role, (role == "control" ? element["clickable"] as? Bool != true
             : (role != "element" && element["role"] as? String != role)) { return false }
         if let identifier { return element["identifier"] as? String == identifier || element["label"] as? String == identifier }
