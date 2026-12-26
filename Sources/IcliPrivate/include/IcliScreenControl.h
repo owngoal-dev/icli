@@ -34,8 +34,9 @@ char *icli_input_devices_json(void);
 char *icli_display_modes_json(void);
 /// FrontBoard's layout of the main display beside CoreAnimation's inventory.
 /// Needs the main run loop: a caller on another thread needs a process that
-/// runs it, and a caller on the main thread has it run here, up to 25 s.
-char *icli_display_layout_json(void);
+/// runs it, and a caller on the main thread has it run here. FrontBoard has
+/// `seconds` for its first answer.
+char *icli_display_layout_json(double seconds);
 /// Renders the display FrontBoard shows as the main one into a PNG at its
 /// native pixels, and reports which display it was. Waits as
 /// icli_display_layout_json does, up to 45 s.

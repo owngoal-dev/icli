@@ -111,7 +111,7 @@ char *icli_display_modes_json(void) {
 /// belongs to the main thread until `done` is signalled.
 @interface IcliLayoutObservation : NSObject
 @property (atomic) BOOL cancelled;
-@property (nonatomic) NSTimeInterval started;
+@property (nonatomic) NSTimeInterval started, limit;
 @property (nonatomic) NSMutableSet<NSString *> *missing;
 @property (nonatomic) NSArray *displays;
 @property (nonatomic) id monitor;
@@ -156,7 +156,7 @@ char *icli_display_modes_json(void) {
                        @"missing_methods": [self.missing.allObjects sortedArrayUsingSelector:@selector(compare:)]} reason:nil];
         return;
     }
-    if (self.cancelled || uptime() - self.started >= 20) { [self finish:nil reason:@"FrontBoard reported no display layout"]; return; }
+    if (self.cancelled || uptime() - self.started >= self.limit) { [self finish:nil reason:@"FrontBoard reported no display layout"]; return; }
     // FrontBoard delivers the first layout through this run loop, so yield to it. A timer also
     // fires where the caller is a block of the main queue, which runs no other block meanwhile.
     NSTimer *timer = [NSTimer timerWithTimeInterval:0.05 repeats:NO block:^(NSTimer *fired) { [self sample]; }];
@@ -196,6 +196,16 @@ char *icli_display_modes_json(void) {
     row[@"point_scale"] = jsonValue(configuration, @"pointScale", missing);
     row[@"display_id"] = jsonValue(identity, @"displayID", missing) ?: jsonValue(configuration, @"displayID", missing);
     if (![row[@"point_scale"] isKindOfClass:NSNumber.class]) row[@"point_scale"] = [self pointScaleOf:row];
+    NSArray *elements = objectFrom(layout, @"elements", missing);
+    if ([elements isKindOfClass:NSArray.class]) {
+        NSMutableArray *names = [NSMutableArray array];
+        for (id element in elements) {
+            id name = jsonValue(element, @"identifier", missing);
+            if (name) [names addObject:name];
+            if (names.count == 64) break;
+        }
+        row[@"elements"] = names;
+    }
     BOOL complete = YES;
     for (NSString *key in @[@"bounds", @"reference_bounds"])
         complete = complete && [row[key] isKindOfClass:NSDictionary.class] && [row[key][@"width"] doubleValue] > 0 && [row[key][@"height"] doubleValue] > 0;
@@ -216,20 +226,21 @@ char *icli_display_modes_json(void) {
 }
 @end
 
-NSDictionary *icli_display_layout(NSString **reason) {
+NSDictionary *icli_display_layout(NSTimeInterval seconds, NSString **reason) {
     static dispatch_semaphore_t slot; static dispatch_once_t once;
     dispatch_once(&once, ^{ slot = dispatch_semaphore_create(1); });
-    if (!icli_wait_running_main(slot, 25)) { *reason = @"another display layout request is still running"; return nil; }
+    if (!icli_wait_running_main(slot, seconds + 5)) { *reason = @"another display layout request is still running"; return nil; }
     IcliLayoutObservation *observation = [IcliLayoutObservation new];
     observation.done = dispatch_semaphore_create(0);
     observation.slot = slot;
+    observation.limit = seconds;
     if (NSThread.isMainThread) @autoreleasepool { [observation start]; } // the wait below runs the loop
     else dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool {
         CFRunLoopMode mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
         if (mode) { CFRelease(mode); [observation start]; }
         else if ([observation begin]) [observation finish:nil reason:@"reading the display layout needs a process that runs its main run loop"];
     } });
-    if (!icli_wait_running_main(observation.done, 22)) {
+    if (!icli_wait_running_main(observation.done, seconds + 2)) {
         if ([observation cancel]) dispatch_semaphore_signal(slot);
         *reason = @"the main run loop did not answer the display layout request in time";
         return nil;
@@ -237,8 +248,8 @@ NSDictionary *icli_display_layout(NSString **reason) {
     *reason = observation.reason;
     return observation.report;
 }
-char *icli_display_layout_json(void) {
+char *icli_display_layout_json(double seconds) {
     NSString *reason = nil;
-    NSDictionary *layout = icli_display_layout(&reason);
+    NSDictionary *layout = icli_display_layout(seconds, &reason);
     return layout ? icli_json(layout) : icli_err_json(reason);
 }

@@ -13,7 +13,7 @@ static const size_t kMaxBytes = 64 * 1024 * 1024;
 /// CoreAnimation's name and pixels for the display FrontBoard shows as the main
 /// one. The render server takes only a name, so it has to be a unique one.
 static NSDictionary *captureSource(NSString **reason) {
-    NSDictionary *layout = icli_display_layout(reason), *monitor = [layout[@"monitors"] firstObject], *display = nil;
+    NSDictionary *layout = icli_display_layout(20, reason), *monitor = [layout[@"monitors"] firstObject], *display = nil;
     if (!layout) return nil;
     if (![layout[@"geometry_available"] boolValue]) { *reason = @"FrontBoard's display geometry is incomplete on this system"; return nil; }
     NSArray<NSDictionary *> *displays = layout[@"cadisplays"];

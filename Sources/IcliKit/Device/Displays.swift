@@ -14,10 +14,17 @@ private func displayReport(_ ptr: UnsafeMutablePointer<CChar>?, _ what: String) 
 public func displayModes() throws -> [String: Any] { try displayReport(icli_display_modes_json(), "display modes") }
 
 /// FrontBoard's main display (`monitors`) beside CoreAnimation's inventory
-/// (`cadisplays`). `missing_methods` names the private getters this system lacks.
+/// (`cadisplays`). A monitor's `elements` are what it shows now: applications by
+/// their bundle identifier, and `com.apple.lock-screen` or
+/// `com.apple.springboard.passcode` while SpringBoard shows those.
+/// `missing_methods` names the private getters this system lacks.
 /// The process has to run its main run loop, unless this is called on the main
-/// thread, which then runs it here for up to 25 seconds.
-public func displayLayout() throws -> [String: Any] { try displayReport(icli_display_layout_json(), "display layout") }
+/// thread, which then runs it here. FrontBoard has `timeout` seconds to answer: it
+/// says nothing while the display is dark or SpringBoard is still starting.
+public func displayLayout(timeout: Double = 20) throws -> [String: Any] {
+    try ensure(timeout.isFinite && (0.1 ... 60).contains(timeout), "timeout must be between 0.1 and 60 seconds")
+    return try displayReport(icli_display_layout_json(timeout), "display layout")
+}
 
 /// Size and scale of the main display as FrontBoard configures it, in points.
 /// Needs what `displayLayout` needs.

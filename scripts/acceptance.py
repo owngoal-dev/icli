@@ -652,6 +652,7 @@ def display_reports(d):
     layout = show('layout')
     if layout['missing_methods']: d.observations.append(f'This system lacks {layout["missing_methods"]}.')
     main = chk(layout['monitors'][0], geometry_available=True); assert len(layout['monitors']) == 1 and layout['cadisplays'], layout
+    assert main['elements'] and all(isinstance(name, str) for name in main['elements']), main
     metrics = chk(show('metrics'), display_id=main['display_id'], bounds=main['bounds'], reference_bounds=main['reference_bounds'], point_scale=info['scale'])
     size = lambda r: sorted((r['width'], r['height']))
     assert size(metrics['reference_bounds']) == size(info), (metrics, info)
