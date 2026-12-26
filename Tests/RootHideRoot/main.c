@@ -12,6 +12,11 @@ static int finds(const char *parent, const char *expected) {
     int same = expected ? found && strcmp(found, expected) == 0 : found == NULL;
     free(found); return same;
 }
+static int changed(const char *path, struct timespec *seen) {
+    struct timespec was = *seen;
+    *seen = icli_folder_changed(path);
+    return was.tv_sec != seen->tv_sec || was.tv_nsec != seen->tv_nsec;
+}
 #define JOIN(v, name) char v[128]; snprintf(v, sizeof v, "%s/%s", parent, name)
 
 int main(void) {
@@ -28,9 +33,16 @@ int main(void) {
     mkdir(container, 0755); mkdir(unchecked, 0755); check(finds(parent, NULL), "container/bad check byte");
     FILE *f = fopen(root, "w"); if (f) fclose(f); check(finds(parent, NULL), "file is not a root"); unlink(root);
     symlink(container, root); check(finds(parent, NULL), "symlink is not a root"); unlink(root);
+    struct timespec seen = {0};
+    check(!changed(missing, &seen) && !changed(NULL, &seen), "missing/NULL never changes");
+    check(changed(parent, &seen) && !changed(parent, &seen), "a folder nobody touches does not change");
     mkdir(root, 0755); check(finds(parent, root), "single root found");
+    check(changed(parent, &seen) && !changed(parent, &seen), "a new root changes its folder once");
+    JOIN(inside, ".jbroot-0123456789ABCDEF/var"); mkdir(inside, 0755); rmdir(inside);
+    check(!changed(parent, &seen), "what is made in a root does not");
     mkdir(other, 0755); check(finds(parent, NULL), "two roots rejected");
     rmdir(other); check(finds(parent, root), "single root found again");
+    check(changed(parent, &seen), "a root that left does");
     rmdir(root); rmdir(unchecked); rmdir(container); rmdir(parent);
     if (failures) return 1;
     puts("RootHide root: all checks passed");
