@@ -1,4 +1,5 @@
 #import "IcliSystemPrivate.h"
+#import "ProcessList.h"
 #import "SystemJSON.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <dlfcn.h>
@@ -12,7 +13,17 @@
 #import <sys/sysctl.h>
 #import <unistd.h>
 
+extern int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize);
+extern int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize);
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
+
+int icli_list_pids(pid_t **pids_out, size_t *count_out) {
+    return icli_list_pids_with(proc_listpids, pids_out, count_out);
+}
+
+bool icli_process_is_live(pid_t pid) {
+    return icli_process_is_live_with(proc_pidinfo, pid);
+}
 
 static os_unfair_lock bootstrapLock = OS_UNFAIR_LOCK_INIT;
 static NSString *bootstrapPrefix, *rootfsPrefix, *bootstrapSource;
@@ -124,24 +135,26 @@ static NSDictionary *processUsage(pid_t pid) {
              @"footprint_bytes": @(usage.ri_phys_footprint), @"resident_bytes": @(usage.ri_resident_size)};
 }
 char *icli_processes_json(void) {
-    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL};
-    size_t len = 0;
-    struct kinfo_proc *procs = NULL;
-    if (sysctl(mib, 3, NULL, &len, NULL, 0)) return icli_system_json(@{@"error": @(strerror(errno))});
-    if (!(procs = calloc(1, len += 64 * sizeof(*procs)))) return icli_system_json(@{@"error": @"process allocation failed"});
-    if (sysctl(mib, 3, procs, &len, NULL, 0)) { int e = errno; free(procs); return icli_system_json(@{@"error": @(strerror(e))}); }
+    pid_t *pids = NULL;
+    size_t count = 0;
+    int err = icli_list_pids(&pids, &count);
+    if (err != 0) return icli_system_json(@{@"error": @(strerror(err))});
     NSMutableArray *rows = [NSMutableArray array];
-    for (size_t i = 0; i < len / sizeof(*procs); i++) {
-        pid_t pid = procs[i].kp_proc.p_pid;
+    for (size_t i = 0; i < count; i++) {
+        pid_t pid = pids[i];
+        struct icli_proc_bsdinfo bsd = {0};
+        if (proc_pidinfo(pid, ICLI_PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd)) != (int)sizeof(bsd)) continue;
         char path[4096] = {0};
         proc_pidpath(pid, path, sizeof(path));
-        NSMutableDictionary *row = [@{@"pid": @(pid), @"name": icli_system_string(procs[i].kp_proc.p_comm, sizeof(procs[i].kp_proc.p_comm)),
+        size_t nameLen = 0;
+        const char *name = icli_proc_bsdinfo_name(&bsd, &nameLen);
+        NSMutableDictionary *row = [@{@"pid": @((pid_t)bsd.pbi_pid), @"name": icli_system_string(name, nameLen),
                                       @"executable": icli_system_string(path, sizeof(path)),
-                                      @"ppid": @(procs[i].kp_eproc.e_ppid), @"uid": @(procs[i].kp_eproc.e_ucred.cr_uid)} mutableCopy];
+                                      @"ppid": @((pid_t)bsd.pbi_ppid), @"uid": @(bsd.pbi_uid)} mutableCopy];
         [row addEntriesFromDictionary:processUsage(pid)];
         [rows addObject:row];
     }
-    free(procs);
+    free(pids);
     return icli_system_json(@{@"processes": rows});
 }
 

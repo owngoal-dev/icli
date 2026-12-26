@@ -1,7 +1,9 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 // The read-only half of the private bridge: bootstrap paths, processes, boot
 // facts, launchd's bootstrap pipe, LaunchServices registrations and jetsam.
@@ -18,6 +20,8 @@ char *icli_jbroot_path(const char *path);
 char *icli_rootfs_path(const char *path);
 bool icli_roothide_root_name(const char *name);
 char *icli_roothide_root_in(const char *parent);
+int icli_list_pids(pid_t **pids_out, size_t *count_out);
+bool icli_process_is_live(pid_t pid);
 char *icli_processes_json(void);
 char *icli_boot_info_json(void);
 char *icli_file_md5(const char *path);

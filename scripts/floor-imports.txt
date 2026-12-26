@@ -64,7 +64,9 @@ realpath$DARWIN_EXTSN
 # (reboot3 is newer and weak-imported, so it is not listed.)
 csops
 memorystatus_control
+proc_listpids
 proc_name
+proc_pidinfo
 proc_pidpath
 # Private libxpc: launchctl's bootstrap pipe. _xpc_pipe_interface_routine is the
 # iOS 15.0 / macOS 12 entry point Procursus launchctl gates at exactly 15.0.
