@@ -1,6 +1,23 @@
 import Foundation
 import IcliKit
 
+// Filter an existing tree through the public library without querying the display.
+let rows: [[String: Any]] = [
+    ["identifier": "title", "label": "Save", "role": "text", "clickable": false],
+    ["identifier": "save-button", "label": "Save", "role": "button", "clickable": true, "value": "Draft"],
+]
+let exact = try ElementSelector(text: "SAVE", match: "exact", index: 1)
+let matches = rows.filter(exact.matches)
+precondition(matches.count == 2 && matches[exact.index]["identifier"] as? String == "save-button")
+let control = try ElementSelector(text: "av", role: "control")
+precondition(!control.matches(rows[0]) && control.matches(rows[1]))
+let byLabel = try ElementSelector(text: nil, identifier: "Save", role: "button")
+precondition(!byLabel.matches(rows[0]) && byLabel.matches(rows[1]))
+let byID = try ElementSelector(text: "Save", identifier: "title", role: "element")
+precondition(byID.matches(rows[0]) && !byID.matches(rows[1]))
+let byValue = try ElementSelector(text: "draft", match: "exact")
+precondition(byValue.matches(rows[1]))
+
 /// This consumer imports only the public library product. No CLI entry point,
 /// ArgumentParser dependency, or private bridge import is needed. The launchd
 /// read APIs below come from IcliSystem, which IcliKit re-exports.
@@ -57,7 +74,7 @@ precondition(deviceFeatureAPIs.count == 24)
 /// guest daemons share. The names of a `StaticHostNames` end with the process.
 let systemSettingsAPIs: [Any] = [
     networkIPv4 as (String, String) throws -> [String: Any],
-    setNetworkIPv4Manual as (String, String, String, String, [String], String) throws -> [String: Any],
+    setNetworkIPv4Manual as (String, String, String, String, [String], Bool, String) throws -> [String: Any],
     setNetworkIPv4DHCP as (String, Bool, String) throws -> [String: Any],
     networkHostName as (String) throws -> [String: Any],
     setNetworkHostName as (String?, String) throws -> [String: Any],
