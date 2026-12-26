@@ -35,11 +35,14 @@ public func brightness() -> Double { icli_brightness_get() }
 public func autoBrightness() -> Bool? { let a = icli_auto_brightness(); return a < 0 ? nil : a == 1 }
 public func setBrightness(_ value: Double) throws {
     try requireUnit(value, "brightness")
+    if icli_lock_status().screen_off {
+        throw IcliError.unavailable("The display is off; wake the screen before changing brightness.")
+    }
     let before = icli_brightness_get()
     try ensure(icli_brightness_set(value), "could not set brightness")
     // A real panel can take a moment to report the new level; a virtual display stays fixed with no CoreBrightness state.
     var level = before
-    let applied = try pollDeviceCondition(timeout: 0.5) { level = icli_brightness_get(); return abs(level - value) <= 0.02 }
+    let applied = try pollDeviceCondition(timeout: 2.0) { level = icli_brightness_get(); return abs(level - value) <= 0.02 }
     try requireDeviceAvailable(applied, abs(level - before) < 0.001 && icli_auto_brightness() < 0
         ? "This display has no adjustable backlight." : "The device did not apply the requested brightness.")
 }
@@ -58,25 +61,29 @@ public func rotationInfo() -> [String: Any] {
             "locked": r.locked, "device_orientation": r.device_orientation]
 }
 public func interfaceRotationDegrees() -> Int? { let d = Int(icli_interface_degrees()); return d >= 0 ? d : nil }
-private func applyRotation(fail: String, waitUS: useconds_t, unapplied: String,
+private func applyRotation(fail: String, timeout: TimeInterval, unapplied: String,
                            _ set: () -> Bool, _ check: ([String: Any]) -> Bool) throws -> [String: Any] {
     #if os(tvOS)
     throw IcliError.unavailable("tvOS does not rotate its interface.")
     #else
-    try ensure(set(), fail); usleep(waitUS)
-    let info = rotationInfo()
-    try requireDeviceAvailable(check(info), unapplied)
+    try ensure(set(), fail)
+    var info = rotationInfo()
+    let applied = try pollDeviceCondition(timeout: timeout, interval: 0.05) {
+        info = rotationInfo()
+        return check(info)
+    }
+    try requireDeviceAvailable(applied, unapplied)
     return info
     #endif
 }
 public func setRotation(_ spec: String) throws -> [String: Any] {
     guard let degrees = rotationSpecs[spec.lowercased()] else { throw IcliError.failed("unknown rotation: \(spec)") }
-    var info = try applyRotation(fail: "could not set rotation to \(degrees)", waitUS: 200_000, unapplied: "The device did not apply the requested rotation.",
+    var info = try applyRotation(fail: "could not set rotation to \(degrees)", timeout: 2.0, unapplied: "The device did not apply the requested rotation.",
                                  { icli_rotation_set(Int32(degrees)) }, { $0["degrees"] as? Int32 == Int32(degrees) })
     info["requested"] = degrees; return info
 }
 public func setRotationLock(_ locked: Bool) throws -> [String: Any] {
-    try applyRotation(fail: "could not set rotation lock", waitUS: 100_000, unapplied: "The device did not apply the orientation lock change.",
+    try applyRotation(fail: "could not set rotation lock", timeout: 2.0, unapplied: "The device did not apply the orientation lock change.",
                       { icli_rotation_lock_set(locked) }, { $0["locked"] as? Bool == locked })
 }
 

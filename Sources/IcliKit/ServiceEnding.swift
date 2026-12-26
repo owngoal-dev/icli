@@ -20,4 +20,11 @@ struct ServiceEnding: Equatable {
         if let state = value("state") { isSignalled = state.hasPrefix("SIGTERMed") || state.hasPrefix("SIGKILLed") }
         if let seconds = value("exit timeout").flatMap({ UInt32($0) }), seconds > 0 { exitTimeout = TimeInterval(seconds) }
     }
+
+    /// A process identifier safe to pass to `kill(2)`: fits in `pid_t`, above
+    /// init (PID 1), and not the caller's own process.
+    static func signalTarget(_ raw: Any?, selfPID: pid_t = getpid()) -> pid_t? {
+        guard let pid = raw as? Int, let target = pid_t(exactly: pid), target > 1, target != selfPID else { return nil }
+        return target
+    }
 }

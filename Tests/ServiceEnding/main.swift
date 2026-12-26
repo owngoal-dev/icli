@@ -40,5 +40,10 @@ do {
         let ending = ServiceEnding(description: text)
         try check(!ending.isSignalled && ending.exitTimeout == 20, "without a description")
     }
+    for bad in [nil, "123", true, -1, 0, 1, 500, Int(Int32.max) + 1, 4_294_967_297, Int.max, Int.min] as [Any?] {
+        try check(ServiceEnding.signalTarget(bad, selfPID: 500) == nil, "refused unsafe pid \(String(describing: bad))")
+    }
+    try check(ServiceEnding.signalTarget(2, selfPID: 500) == 2, "accepted pid 2")
+    try check(ServiceEnding.signalTarget(Int(Int32.max), selfPID: 500) == Int32.max, "accepted Int32.max")
     print("service ending: all checks passed")
 } catch { FileHandle.standardError.write(Data("FAIL: \(error)\n".utf8)); exit(1) }
