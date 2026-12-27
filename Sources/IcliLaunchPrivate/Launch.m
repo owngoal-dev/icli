@@ -87,8 +87,8 @@ IcliLockStatus icli_lock_status(void) {
         kern_return_t answer = pSBGetLock(pSBSServerPort(), &locked, &passcode);
         // Without an answer SpringBoard is still starting. It comes up locked and opens nothing before that,
         // while the notification still has the state that the last SpringBoard left, or none.
-        bool starting = !TARGET_OS_TV && answer != KERN_SUCCESS;
-        st.locked = st.locked || locked || starting;
+        st.starting = !TARGET_OS_TV && answer != KERN_SUCCESS;
+        st.locked = st.locked || locked || st.starting;
         st.passcode_enabled = passcode;
     }
     return st;

@@ -14,6 +14,8 @@ typedef struct {
     bool locked;
     bool screen_off;
     bool passcode_enabled;
+    /// SpringBoard is still starting; `locked` is true until it answers.
+    bool starting;
 } IcliLockStatus;
 
 typedef enum {

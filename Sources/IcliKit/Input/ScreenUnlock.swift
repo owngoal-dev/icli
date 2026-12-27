@@ -64,6 +64,7 @@ private func startingLockStatus(timeout: TimeInterval) throws -> IcliLockStatus 
     func busy(_ status: IcliLockStatus) -> Bool { status.locked || status.screen_off }
     let settled = try poll(timeout: timeout) { () -> IcliLockStatus? in
         let status = icli_lock_status()
+        if status.starting { return nil }
         if busy(status) { return status }
         guard springBoardStarted() else { return nil }
         usleep(100_000)
@@ -71,7 +72,7 @@ private func startingLockStatus(timeout: TimeInterval) throws -> IcliLockStatus 
     }
     if let settled { return settled }
     let status = icli_lock_status()
-    guard busy(status) else { throw IcliError.unavailable("SpringBoard has not finished starting; try again in a moment.") }
+    guard busy(status), !status.starting else { throw IcliError.unavailable("SpringBoard has not finished starting; try again in a moment.") }
     return status
 }
 
