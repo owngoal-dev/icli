@@ -22,7 +22,7 @@ static const char *const kShellPath = "/System/Library/CoreServices/SpringBoard.
 #endif
 
 static mach_port_t (*pSBSServerPort)(void);
-static void (*pSBGetLock)(mach_port_t, BOOL *, BOOL *);
+static kern_return_t (*pSBGetLock)(mach_port_t, BOOL *, BOOL *);
 static NSString *(*pSBSCopyFrontmost)(void) NS_RETURNS_RETAINED; // Copy rule: returned retained.
 static int (*pSBSLaunch)(NSString *, NSDictionary *, NSDictionary *, BOOL);
 static NSString *(*pSBSLaunchError)(int);
@@ -84,8 +84,11 @@ IcliLockStatus icli_lock_status(void) {
     IcliLockStatus st = {notifyFlag("com.apple.springboard.lockstate"), notifyFlag("com.apple.springboard.hasBlankedScreen"), false};
     if (pSBSServerPort && pSBGetLock) {
         BOOL locked = NO, passcode = NO;
-        pSBGetLock(pSBSServerPort(), &locked, &passcode);
-        st.locked = st.locked || locked;
+        kern_return_t answer = pSBGetLock(pSBSServerPort(), &locked, &passcode);
+        // Without an answer SpringBoard is still starting. It comes up locked and opens nothing before that,
+        // while the notification still has the state that the last SpringBoard left, or none.
+        st.starting = !TARGET_OS_TV && answer != KERN_SUCCESS;
+        st.locked = st.locked || locked || st.starting;
         st.passcode_enabled = passcode;
     }
     return st;
