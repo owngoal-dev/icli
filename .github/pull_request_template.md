@@ -27,7 +27,7 @@ not test.
 
 <!--
 Required for every pull request (enforced by the PR hygiene check).
-Complete a staged self-review following `.github/prompts/pr-review.md`
+Complete a staged self-review following `.github/prompts/auto-code-review.md`
 before opening or updating the PR.
 -->
 
