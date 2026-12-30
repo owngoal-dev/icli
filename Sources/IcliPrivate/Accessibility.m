@@ -8,6 +8,7 @@ extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
 
 typedef CFTypeRef AXElement;
 static AXElement (*createApp)(pid_t);
+static int (*copyAttributes)(AXElement, CFArrayRef, uint32_t, CFArrayRef *);
 static int (*copyAttribute)(AXElement, CFStringRef, CFTypeRef *), (*setTimeout)(AXElement, float), (*hitTest)(AXElement, AXElement *, float, float);
 static Boolean (*getAXValue)(CFTypeRef, int, void *);
 // Only restore switches this process flipped on, leaving owner-enabled ones (e.g. VoiceOver) untouched.
@@ -45,6 +46,7 @@ static BOOL prepareAX(void) {
         void (*client)(uint32_t) = dlsym(ax, "__AXSetRequestingClient"); if (client) client(2);
         uint64_t (*override)(uint64_t) = dlsym(ax, "_AXOverrideRequestingClientType"); if (override) override(2);
         createApp = dlsym(ax, "_AXUIElementCreateAppElementWithPid"); copyAttribute = dlsym(ax, "AXUIElementCopyAttributeValue");
+        copyAttributes = dlsym(ax, "AXUIElementCopyMultipleAttributeValues");
         setTimeout = dlsym(ax, "AXUIElementSetMessagingTimeout"); getAXValue = dlsym(ax, "AXValueGetValue");
         hitTest = dlsym(ax, "AXUIElementCopyElementAtPosition");
     });
@@ -64,12 +66,34 @@ static BOOL framesInFixedSpace(pid_t pid) {
     return proc_pidpath(pid, path, sizeof(path)) > 0 && strcmp(path, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0;
 }
 
+// AXRuntime accepts NSNumber attribute IDs for batch reads and integer keys for
+// single-attribute reads. Options = 0 preserves one slot per requested key;
+// missing or unsupported attributes come back as AXError AXValues or NSNull.
+static NSArray *elementAttributes(AXElement element) {
+    if (!copyAttributes) return nil;
+    static NSArray *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ keys = @[@2003, @2001, @2006, @5019, @2004, @2007]; });
+    CFArrayRef values = NULL;
+    int status = copyAttributes(element, (__bridge CFArrayRef)keys, 0, &values);
+    if (!values) return nil;
+    NSArray *items = CFBridgingRelease(values);
+    return !status && [items isKindOfClass:NSArray.class] && items.count == keys.count ? items : nil;
+}
+
+static BOOL extractRect(id value, CGRect *out) {
+    return value && value != NSNull.null && getAXValue((__bridge CFTypeRef)value, 3, out)
+        && isfinite(out->origin.x) && isfinite(out->origin.y) && isfinite(out->size.width) && isfinite(out->size.height);
+}
+
 static NSDictionary *serializeElement(AXElement el, BOOL fixedSpace) {
     if (setTimeout) setTimeout(el, 0.25f);
-    id value = attribute(el, 2003); CGRect f = CGRectZero;
-    if (!value || !getAXValue((__bridge CFTypeRef)value, 3, &f)
-        || !isfinite(f.origin.x) || !isfinite(f.origin.y) || !isfinite(f.size.width) || !isfinite(f.size.height)) return nil;
-    id label = attribute(el, 2001), text = attribute(el, 2006), ident = attribute(el, 5019), tv = attribute(el, 2004);
+    NSArray *items = elementAttributes(el);
+    CGRect f = CGRectZero;
+    if (items && !extractRect(items[0], &f)) items = nil;
+    if (!items && !extractRect(attribute(el, 2003), &f)) return nil;
+    id label = items ? items[1] : attribute(el, 2001), text = items ? items[2] : attribute(el, 2006),
+       ident = items ? items[3] : attribute(el, 5019), tv = items ? items[4] : attribute(el, 2004);
     uint64_t traits = [tv respondsToSelector:@selector(unsignedLongLongValue)] ? [tv unsignedLongLongValue] : 0;
     BOOL enabled = (traits & UIAccessibilityTraitNotEnabled) == 0;
     BOOL clickable = enabled && f.size.width > 0 && f.size.height > 0
@@ -78,8 +102,8 @@ static NSDictionary *serializeElement(AXElement el, BOOL fixedSpace) {
     IcliScreenMetrics m = icli_screen_metrics();
     CGPoint pt = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)), act;
     // Guard against NaN activation points/values because NSJSONSerialization throws on them.
-    id pv = attribute(el, 2007);
-    if (pv && getAXValue((__bridge CFTypeRef)pv, 1, &act) && isfinite(act.x) && isfinite(act.y)) pt = act;
+    id pv = items ? items[5] : attribute(el, 2007);
+    if (pv && pv != NSNull.null && getAXValue((__bridge CFTypeRef)pv, 1, &act) && isfinite(act.x) && isfinite(act.y)) pt = act;
     if (fixedSpace) {
         double x1, y1, x2, y2, px, py;
         icli_screen_fixed_to_point(CGRectGetMinX(f), CGRectGetMinY(f), &x1, &y1);
@@ -110,6 +134,12 @@ static NSDictionary *overlayNode(NSDictionary *node) {
 static int appendElements(int pid, BOOL overlay, NSMutableArray *rows, NSUInteger max, NSTimeInterval deadline, BOOL *truncated) {
     AXElement root = openAppRoot(pid);
     if (!root) return -1;
+    // Allow a busy foreground process one bounded tree fetch within the shared
+    // 5-second query deadline, keeping hit-testing and per-element timeouts unchanged.
+    if (setTimeout) {
+        double budget = deadline - NSProcessInfo.processInfo.systemUptime - 0.25;
+        setTimeout(root, (float)fmax(0.5, fmin(overlay ? 1.75 : 4.5, budget)));
+    }
     CFTypeRef value = NULL;
     int error = copyAttribute(root, (CFStringRef)(uintptr_t)3015, &value);
     CFRelease(root);
@@ -126,10 +156,9 @@ static int appendElements(int pid, BOOL overlay, NSMutableArray *rows, NSUIntege
     return 0;
 }
 
-static NSDictionary *elementsResult(int pid, int shell, int max_elements) {
+static NSDictionary *elementsResult(int pid, int shell, int max_elements, NSTimeInterval deadline) {
     NSMutableArray *rows = [NSMutableArray array];
     BOOL truncated = NO;
-    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 5;
     if (shell > 0 && shell != pid) appendElements(shell, YES, rows, (NSUInteger)max_elements, deadline, &truncated);
     NSUInteger system = rows.count;
     int error = appendElements(pid, NO, rows, (NSUInteger)max_elements, deadline, &truncated);
@@ -163,19 +192,25 @@ static NSDictionary *elementAtResult(int pid, int shell, double x, double y) {
     return @{@"source": @"ax", @"element": node ?: @{}, @"x": @(x), @"y": @(y)};
 }
 
-static char *runAXQuery(NSDictionary *(^query)(void), BOOL (^isEmpty)(NSDictionary *)) {
+static char *runAXQuery(NSTimeInterval deadline, NSDictionary *(^query)(void), BOOL (^isEmpty)(NSDictionary *)) {
     BOOL enabled = enableSwitches();
     NSDictionary *r = query();
-    // The app loads its bundles once this query has enabled AX. Until then it has nothing, or answers an error: give that 2 s.
-    for (int i = 0; enabled && isEmpty(r) && i < (r[@"error"] || r[@"app_error"] ? 5 : 1); i++) { usleep(400000); r = query(); }
+    // The app loads its bundles once this query has enabled AX. Until then it has nothing, or answers an error: give that 2 s,
+    // bounded by any shared query deadline so a hung app never multiplies long root timeouts across retries.
+    for (int i = 0; enabled && isEmpty(r) && i < (r[@"error"] || r[@"app_error"] ? 5 : 1); i++) {
+        if (deadline > 0 && NSProcessInfo.processInfo.systemUptime + 0.9 >= deadline) break;
+        usleep(400000);
+        r = query();
+    }
     return icli_json(r);
 }
 char *icli_ax_elements_json(int pid, int shell, int max_elements) {
     if (pid <= 0 || max_elements < 1 || max_elements > 2000) return icli_err_json(@"invalid AX query");
     if (!prepareAX()) return icli_err_json(@"AX runtime unavailable");
-    return runAXQuery(^{ return elementsResult(pid, shell, max_elements); }, ^BOOL(NSDictionary *r) { return [r[@"app_elements"] unsignedIntegerValue] == 0; });
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 5;
+    return runAXQuery(deadline, ^{ return elementsResult(pid, shell, max_elements, deadline); }, ^BOOL(NSDictionary *r) { return [r[@"app_elements"] unsignedIntegerValue] == 0; });
 }
 char *icli_ax_element_at_json(int pid, int shell, double x, double y) {
     if (pid <= 0 || !prepareAX() || !hitTest) return icli_err_json(@"AX hit testing unavailable");
-    return runAXQuery(^{ return elementAtResult(pid, shell, x, y); }, ^BOOL(NSDictionary *r) { return ((NSDictionary *)r[@"element"]).count == 0; });
+    return runAXQuery(0, ^{ return elementAtResult(pid, shell, x, y); }, ^BOOL(NSDictionary *r) { return ((NSDictionary *)r[@"element"]).count == 0; });
 }
