@@ -34,12 +34,16 @@ public func waitUntilFrontmost(_ bundleID: String, timeout: TimeInterval = 5) ->
     func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
     let deadline = now() + timeout
     var unverifiedSince: TimeInterval?
+    // Warm activations often settle within one or two frames; start short and back off for cold launches.
+    var interval: TimeInterval = 0.03
     while true {
         let front = frontmostApp(), isFront = front["bundle_id"] as? String == bundleID
         if isFront, front["verified"] as? Bool == true { return true }
         unverifiedSince = isFront ? unverifiedSince ?? now() : nil
         if let since = unverifiedSince, now() - since >= 2 { return true }
-        if now() >= deadline { return isFront }
-        Thread.sleep(forTimeInterval: 0.1)
+        let remaining = deadline - now()
+        if remaining <= 0 { return isFront }
+        Thread.sleep(forTimeInterval: min(interval, remaining))
+        interval = min(0.1, interval * 2)
     }
 }

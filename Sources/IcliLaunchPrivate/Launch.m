@@ -28,7 +28,7 @@ static int (*pSBSLaunch)(NSString *, NSDictionary *, NSDictionary *, BOOL);
 static NSString *(*pSBSLaunchError)(int);
 static NSString *(*pRBSRoleName)(uint8_t);
 static Class handleCls, idCls;
-static SEL roleSel, idSel, handleSel, isAppSel;
+static SEL roleSel, idSel, handleSel, isAppSel, runningSel;
 
 static void *privFW(const char *name) {
     return dlopen([NSString stringWithFormat:@"/System/Library/PrivateFrameworks/%s.framework/%s", name, name].UTF8String, RTLD_NOW);
@@ -59,12 +59,14 @@ static void runningBoardInit(void) {
         idSel = NSSelectorFromString(@"identifierWithPid:");
         handleSel = NSSelectorFromString(@"handleForIdentifier:error:");
         isAppSel = NSSelectorFromString(@"isApplication");
+        runningSel = NSSelectorFromString(@"isRunning");
     });
 }
 
-static char *frontJSON(NSString *bid, BOOL verified, NSString *src, NSDictionary *why) {
+static char *frontJSON(NSString *bid, BOOL verified, NSString *src, NSDictionary *why, NSNumber *pid) {
     NSMutableDictionary *v = [@{@"bundle_id": bid, @"verified": @(verified), @"source": src} mutableCopy];
     if (why) v[@"runningboard"] = why;
+    if (pid.intValue > 1) v[@"running_pid"] = pid;
     NSData *d = [NSJSONSerialization dataWithJSONObject:v options:0 error:nil];
     return d ? strndup((const char *)d.bytes, d.length) : strdup("{}");
 }
@@ -154,7 +156,7 @@ static BOOL hiddenApp(const char *path) {
 
 static NSArray *sortedSet(NSSet *s) { return [s.allObjects sortedArrayUsingSelector:@selector(compare:)]; }
 
-static NSString *runningBoardFocal(NSMutableDictionary *why, bool *shellRunning) {
+static NSString *runningBoardFocal(NSMutableDictionary *why, bool *shellRunning, NSMutableDictionary *running) {
     if (shellRunning) *shellRunning = false;
     runningBoardInit();
     if (![idCls respondsToSelector:idSel] || ![handleCls respondsToSelector:handleSel]) { why[@"reason"] = @"runningboard_unavailable"; return nil; }
@@ -190,6 +192,9 @@ static NSString *runningBoardFocal(NSMutableDictionary *why, bool *shellRunning)
             NSString *bid = [identity valueForKey:@"embeddedApplicationIdentifier"];
             if (![bid isKindOfClass:NSString.class] || !bid.length || [bid containsString:@"WidgetRenderer"]) continue;
             id state = [handle valueForKey:@"currentState"];
+            if (running && runningSel && [state respondsToSelector:runningSel] && MSG(BOOL, id, SEL)(state, runningSel)) {
+                running[bid] = running[bid] ? @0 : @(pid);
+            }
             if (state) states++;
             if (pRBSRoleName && [state respondsToSelector:roleSel] &&
                 [pRBSRoleName(MSG(uint8_t, id, SEL)(state, roleSel)) isEqualToString:@"UserInteractiveFocal"])
@@ -245,15 +250,16 @@ char *icli_frontmost_app_json(void) {
     launchInit();
     NSMutableDictionary *why = [NSMutableDictionary dictionary];
     bool shellRunning = false;
-    NSString *bid = runningBoardFocal(why, &shellRunning);
-    if (bid.length) return frontJSON(bid, YES, @"runningboard", nil);
+    NSMutableDictionary *running = [NSMutableDictionary dictionary];
+    NSString *bid = runningBoardFocal(why, &shellRunning, running);
+    if (bid.length) return frontJSON(bid, YES, @"runningboard", nil, running[bid]);
 #if !TARGET_OS_TV
     // All candidate handles readable and none focal => Home/Lock Screen (SpringBoard); stay unverified if shell absent or any handle failed.
     if (shellRunning && !why[@"handle_error"] && [why[@"reason"] isEqualToString:@"no_focal_app"])
-        return frontJSON(kShell, YES, @"runningboard", nil);
+        return frontJSON(kShell, YES, @"runningboard", nil, nil);
 #else
     (void)shellRunning;
 #endif
     if (pSBSCopyFrontmost) bid = pSBSCopyFrontmost();
-    return frontJSON(bid.length ? bid : kShell, NO, bid.length ? @"springboard_query" : @"unavailable", why);
+    return frontJSON(bid.length ? bid : kShell, NO, bid.length ? @"springboard_query" : @"unavailable", why, nil);
 }

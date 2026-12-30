@@ -62,6 +62,12 @@ func frontmostPIDs() throws -> (app: Int32, shell: Int32) {
     let processes = try processDicts()
     let shell = Int32(processes.first { $0["name"] as? String == SystemShell.processName }?["pid"] as? Int ?? 0)
     if bundleID == SystemShell.bundleID, shell > 0 { return (shell, shell) }
+    if frontmost["source"] as? String == "runningboard",
+       let number = frontmost["running_pid"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+       let running = Int(exactly: number.doubleValue), let app = Int32(exactly: running), app > 1,
+       processes.contains(where: { ($0["pid"] as? Int) == running }) {
+        return (app, shell)
+    }
     guard let pid = try appPIDs(appInfo(bundleID), in: processes).first else { throw IcliError.failed("frontmost app process not found: \(bundleID)") }
     return (Int32(pid), shell)
 }
