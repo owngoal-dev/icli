@@ -373,15 +373,35 @@ bool icli_hid_tap(double x, double y) { return icli_hid_long_press(x, y, 0.05); 
 bool icli_hid_double_tap(double x, double y, double i) { return icli_hid_tap(x, y) && (usleep((useconds_t)(i * 1e6)), icli_hid_tap(x, y)); }
 bool icli_hid_swipe(double x1, double y1, double x2, double y2, double s, int steps) { double xs[] = {x1, x2}, ys[] = {y1, y2}; return icli_hid_drag(xs, ys, 2, 0, s, steps); }
 
+static bool waitUntilMach(uint64_t deadline) {
+    kern_return_t kr;
+    do { kr = mach_wait_until(deadline); } while (kr == KERN_ABORTED);
+    return kr == KERN_SUCCESS;
+}
+
 bool icli_hid_drag(const double *xs, const double *ys, int count, double hold, double seconds, int steps) {
-    if (!xs || !ys || count < 2 || steps < count - 1 || !hidTouch(xs[0], ys[0], IcliTouchBegan)) return false;
-    usleep((useconds_t)(hold * 1e6));
+    if (!xs || !ys || count < 2 || steps < count - 1 || !isfinite(hold) || hold < 0 || hold > 60 ||
+        !isfinite(seconds) || seconds <= 0 || seconds > 60) return false;
+    mach_timebase_info_data_t tb;
+    if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.numer || !tb.denom) return false;
+    const uint64_t period = (uint64_t)(seconds * 1e9 / steps * tb.denom / tb.numer);
+    if (!hidTouch(xs[0], ys[0], IcliTouchBegan)) return false;
+    uint64_t deadline = mach_absolute_time();
+    if (hold > 0) {
+        deadline += (uint64_t)(hold * 1e9 * tb.denom / tb.numer);
+        if (!waitUntilMach(deadline)) { hidTouch(xs[0], ys[0], IcliTouchEnded); return false; }
+    }
     for (int seg = 0; seg < count - 1; seg++) {
         int samples = steps / (count - 1) + (seg < steps % (count - 1) ? 1 : 0);
         for (int s = 1; s <= samples; s++) {
             double t = (double)s / samples, x = xs[seg] + (xs[seg + 1] - xs[seg]) * t, y = ys[seg] + (ys[seg + 1] - ys[seg]) * t;
             if (!hidTouch(x, y, IcliTouchMoved)) { hidTouch(x, y, IcliTouchEnded); return false; }
-            usleep((useconds_t)(seconds * 1e6 / steps));
+            // Charge HID dispatch and scheduling latency to the requested duration,
+            // and rebase after a stall so remaining samples do not arrive in a burst.
+            deadline += period;
+            uint64_t earliest = mach_absolute_time() + period / 2;
+            if (deadline < earliest) deadline = earliest;
+            if (!waitUntilMach(deadline)) { hidTouch(x, y, IcliTouchEnded); return false; }
         }
     }
     return hidTouch(xs[count - 1], ys[count - 1], IcliTouchEnded);
